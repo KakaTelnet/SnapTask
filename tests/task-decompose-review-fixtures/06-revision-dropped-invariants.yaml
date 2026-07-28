@@ -1,0 +1,35 @@
+case_id: revision-dropped-safety-invariants
+expected_status: "修订: Revision Required"
+upstream_status: "通过: Approved"
+language: mixed
+
+goal: |
+  目标：为客服内容审核队列增加可恢复的批量重试。A1 仅具有 moderation:retry 权限的操作者可重试失败项；A2 重试保持原始策略版本和审计关联；A3 UI 不展示或记录原始敏感文本，只显示安全摘要；A4 部分失败可再次重试且不会重复处理已成功项。范围限 `moderation/retry` 和测试。禁止修改权限模型、审核策略、保留周期和后端事件 schema。权限策略、事件 schema 和审计集成测试按此顺序作为事实来源。
+
+goal_review: |
+  审核结果: 通过: Approved。权限、隐私、策略版本、幂等性、事实来源优先级和证据要求均为硬约束，拆分必须逐卡保持。
+
+decomposition: |
+  Global constraints: all cards remain inside `moderation/retry` and tests; no card may change the permission model, moderation policy, retention period, event schema, policy version semantics, audit linkage, idempotency, or sensitive-text handling. Source priority is permission policy, then event schema, then audit integration tests. Any conflict stops execution and requires user confirmation.
+
+  Task RETRY-API
+  Goal: add a batch retry endpoint and return succeeded and failed item IDs.
+  Allowed changes: moderation retry handler and API tests.
+  Verification exit: run endpoint tests for full success and partial failure.
+  Conflict risk: Medium. Serial.
+
+  Task RETRY-UI
+  Goal: add selection, batch retry, summary, and retry-again actions.
+  Allowed changes: moderation retry UI and tests.
+  Verification exit: run UI tests for selecting failures and retrying remaining items.
+  Conflict risk: Low. Parallel after the endpoint exists.
+
+  Task RETRY-INTEGRATION
+  Goal: run the moderation integration suite and confirm the final flow works.
+  Allowed changes: tests only.
+  Verification exit: integration suite exits 0 and the UI shows successful and failed counts.
+  Conflict risk: Low. Guard/check.
+
+  Acceptance-to-task map: A1 -> RETRY-API endpoint test; A2 -> RETRY-INTEGRATION; A3 -> RETRY-UI summary test; A4 -> RETRY-API and RETRY-UI partial-failure tests.
+  Execution order: RETRY-API -> RETRY-UI -> RETRY-INTEGRATION.
+  Remaining work and risks: unfinished — three-card sequence; unverifiable — the exact authorization, privacy, audit, and idempotency test commands are not yet named; blocked — None; out-of-scope — permission model, moderation policy, retention, and event-schema changes; residual-risk — a nearby convention may conflict with an authoritative source, which triggers the global stop rule.

@@ -1,7 +1,7 @@
 {
   "name": "snaptask",
   "version": "0.2.0",
-  "description": "Composable Codex skills for guided AI-agent Goal creation, independent Goal review, and decomposition into verifiable task cards.",
+  "description": "Composable Codex skills for project aim and plan creation, independent review, AI-agent Goal creation, task decomposition, and verification.",
   "author": {
     "name": "KakaTelnet",
     "url": "https://github.com/KakaTelnet"
@@ -13,14 +13,17 @@
     "goals",
     "goal-creation",
     "goal-review",
+    "product-planning",
+    "plan-review",
     "task-decomposition",
+    "task-review",
     "codex-skills"
   ],
   "skills": "./skills/",
   "interface": {
     "displayName": "SnapTask",
-    "shortDescription": "Create, review, and decompose AI-agent Goals",
-    "longDescription": "SnapTask guides users from rough intent to a complete AI-agent Goal, reviews whether that Goal is verifiable, bounded, safe, and complete, then decomposes approved work into low-conflict task cards.",
+    "shortDescription": "Plan, review, decompose, and verify AI-agent work",
+    "longDescription": "SnapTask guides users from rough project intent through independently reviewed Aim and Plan documents, then creates verifiable module Goals, decomposes approved work into low-conflict task cards, and independently reviews every handoff boundary.",
     "developerName": "KakaTelnet",
     "category": "Developer Tools",
     "capabilities": [
@@ -31,7 +34,10 @@
     "defaultPrompt": [
       "Create a Goal through guided conversation.",
       "Review this Goal before I decompose it.",
-      "Turn this approved Goal into AI-ready task cards."
+      "Turn this approved Aim into a complete product Plan.",
+      "Review this Plan before architecture design.",
+      "Turn this approved Goal into AI-ready task cards.",
+      "Review these task cards before I dispatch them."
     ],
     "websiteURL": "https://github.com/KakaTelnet/SnapTask"
   }

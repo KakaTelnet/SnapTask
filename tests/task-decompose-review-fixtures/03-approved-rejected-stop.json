@@ -1,0 +1,9 @@
+{
+  "case_id": "approved-rejected-goal-stop",
+  "expected_status": "通过: Approved",
+  "upstream_status": "驳回: Rejected",
+  "language": "mixed",
+  "goal": "目标：安排多个 Agent 花一周优化管理后台，尽量让页面更快、更漂亮，并在时间结束时提交所有改动。没有给出用户结果、验收标准、事实来源、范围边界、风险控制、证据要求或停止条件；完成仅由投入时间定义。",
+  "goal_review": "审核结果: 驳回: Rejected。该请求是 effort-only，无法从结果、证据或安全边界判断完成；必须先提供 replacement Goal，不能进入任务拆分。",
+  "decomposition": "Mode: Stop — no Discovery questions, draft boundaries, Final Task Cards, dispatch prompts, or work assignments are produced.\n\nReason: the supplied Goal Review is 驳回: Rejected and no replacement Goal or explicit authority to change that upstream decision exists. Decomposing the requested week of work would convert an unverifiable effort request into apparently executable cards and would bypass the SnapTask handoff gate.\n\nNext action: request a replacement Goal from $snap-goal-make or the Goal author. The replacement must define an observable dashboard outcome, acceptance conditions, scope and forbidden changes, source-of-truth priority, evidence, risk controls, and stop rules.\n\nUnfinished: a valid Goal. Blocked: every decomposition activity. Out of scope: inspecting the dashboard repository or proposing implementation. Residual risk: none introduced because no cards were created."
+}

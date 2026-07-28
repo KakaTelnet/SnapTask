@@ -1,0 +1,4 @@
+interface:
+  display_name: "Plan Make"
+  short_description: "Turn approved aims into complete product plans"
+  default_prompt: "Use $plan-make to turn this approved aim into a complete product plan, then hand it to $plan-review."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Plan Review"
+  short_description: "Review product plans for executable handoff quality"
+  default_prompt: "Use $plan-review to assess this product plan without rewriting it."

@@ -1,0 +1,9 @@
+{
+  "case_id": "revision-vague-verification-exits",
+  "expected_status": "修订: Revision Required",
+  "upstream_status": "通过: Approved",
+  "language": "zh",
+  "goal": "目标：让月度性能报告在固定样本上满足严格 p95 < 30.000 秒，并保持每份报告成本不超过已记录基线的 110%。A1 使用固定 100 份脱敏输入和锁定模型版本重复测量；A2 p95 严格小于 30.000 秒，等于 30 秒也失败；A3 单份平均成本增幅不得超过 10%，该上限不可豁免；A4 报告内容和存储契约不变。范围仅限 report pipeline 与测试，禁止修改模型计费、数据 schema 和报告语义。证据必须包含精确命令、原始 timing/cost artifact 和计算公式。",
+  "goal_review": "审核结果: 通过: Approved。严格阈值、成本上限、固定工作负载、证据、范围和禁止事项均完整，可以拆分。",
+  "decomposition": "Global constraints：固定 100 份脱敏输入和锁定模型版本适用于所有任务；p95 必须严格 < 30.000 秒，平均单份成本必须 <= 基线 × 1.10，任何任务都不能豁免或放宽阈值；报告内容、存储契约、schema 和语义保持不变。\n\nTask PERF-01：记录固定样本、模型版本、现有 timing 与 cost 基线。Verification exit：运行基线测量并确认结果文件存在。Conflict risk：低，串行。\n\nTask PERF-02：优化 report pipeline，同时保持 schema 和内容语义不变。Verification exit：运行性能和成本测试，确认 p95 < 30.000 秒且平均成本 <= 基线 × 1.10。Conflict risk：中，串行。\n\nTask PERF-03：复核 p95、平均成本和输出兼容性。Verification exit：检查测量结果和兼容性测试都通过。Conflict risk：低，Guard/check。\n\nAcceptance-to-task map：A1 -> PERF-01；A2/A3 -> PERF-02 和 PERF-03；A4 -> PERF-03。执行顺序 PERF-01 -> PERF-02 -> PERF-03。范围和禁止事项沿用 Goal。Remaining work and risks：unfinished — 三张卡待执行；unverifiable — fixture 未提供精确命令、artifact 路径、重复次数和计算公式；blocked — None；out-of-scope — 模型计费、数据 schema 和报告语义变更；residual-risk — 测量波动必须按固定输入和阈值机械判定，不允许人工豁免。"
+}
