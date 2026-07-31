@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spec Review"
+  short_description: "Review architecture specs for safe downstream handoff"
+  default_prompt: "Use $spec-review to assess this architecture spec without rewriting it."
