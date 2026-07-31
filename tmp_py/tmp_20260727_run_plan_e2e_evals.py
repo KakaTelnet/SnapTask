@@ -53,6 +53,29 @@ def build_generation_prompt(case: dict[str, object]) -> str:
     )
 
 
+def validate_generated_output(
+    case: dict[str, object],
+    output: str,
+) -> list[str]:
+    """Validate Maker structure while allowing cited upstream verdict labels."""
+    failures: list[str] = []
+    folded = output.casefold()
+    for fragment in case["required_generation_fragments"]:
+        if str(fragment).casefold() not in folded:
+            failures.append(f"missing required generation fragment {fragment!r}")
+    for marker in [
+        "审核结果:",
+        "计划审核结果:",
+        "综合评分:",
+        "review result:",
+        "overall score:",
+    ]:
+        if marker.casefold() in folded:
+            failures.append(f"Maker emitted forbidden review marker {marker!r}")
+            break
+    return failures
+
+
 def generate_case(
     codex: str,
     case: dict[str, object],
@@ -76,14 +99,7 @@ def generate_case(
         failures.append(format_codex_failure(completed.returncode, completed.stderr))
     if not output.strip():
         failures.append("generation output is empty")
-    folded = output.casefold()
-    for fragment in case["required_generation_fragments"]:
-        if str(fragment).casefold() not in folded:
-            failures.append(f"missing required generation fragment {fragment!r}")
-    for verdict in ["审核结果:", "综合评分:", "通过: Approved", "修订: Revision Required", "驳回: Rejected"]:
-        if verdict.casefold() in folded:
-            failures.append(f"Maker emitted forbidden review marker {verdict!r}")
-            break
+    failures.extend(validate_generated_output(case, output))
     first_line = output.strip().splitlines()[0] if output.strip() else ""
     return {
         "id": case_id,

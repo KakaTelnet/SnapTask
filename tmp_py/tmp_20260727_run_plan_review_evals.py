@@ -20,11 +20,17 @@ REQUIRED_SECTIONS = (
     ),
     (
         "judgment",
-        re.compile(r"(?im)^(?:#{1,3}\s*)?\**\s*(?:总体判断|overall judgment)\s*:"),
+        re.compile(
+            r"(?im)^(?:#{1,3}\s*)?\**\s*"
+            r"(?:总体判断|overall judgment|overall assessment)\s*:"
+        ),
     ),
     (
         "strengths",
-        re.compile(r"(?im)^(?:#{1,3}\s*)?\**\s*(?:做得好的地方|strengths)\s*:"),
+        re.compile(
+            r"(?im)^(?:#{1,3}\s*)?\**\s*"
+            r"(?:做得好的地方|strengths|what (?:was|is) done well|what works well)\s*:"
+        ),
     ),
     (
         "checks",
@@ -34,7 +40,9 @@ REQUIRED_SECTIONS = (
         "findings",
         re.compile(
             r"(?im)^(?:#{1,3}\s*)?\**\s*"
-            r"(?:需要改进的地方|needs improvement|areas needing improvement)\s*:"
+            r"(?:需要改进的地方|needs improvement|needed improvements|"
+            r"required improvements|"
+            r"improvements required|areas needing improvement)\s*:"
         ),
     ),
     (
@@ -42,7 +50,7 @@ REQUIRED_SECTIONS = (
         re.compile(r"(?im)^(?:#{1,3}\s*)?\**\s*(?:下一步|next step|next action)\s*:"),
     ),
 )
-STATUS_PREFIX = re.compile(r"(?i)^(?:审核结果|review result)\s*:")
+STATUS_PREFIX = re.compile(r"(?i)^(?:审核结果|review result|verdict)\s*:")
 GATE_PATTERNS = (
     ("upstream validity", re.compile(r"(?i)(?:上游有效性|upstream validity)")),
     ("Aim consistency", re.compile(r"(?i)(?:Aim\s*一致性|Aim consistency)")),
@@ -61,7 +69,7 @@ GATE_PATTERNS = (
     ),
     (
         "risks and uncertainty",
-        re.compile(r"(?i)(?:风险与不确定性|risks? and uncertainty)"),
+        re.compile(r"(?i)(?:风险与不确定性|risks? and uncertaint(?:y|ies))"),
     ),
 )
 

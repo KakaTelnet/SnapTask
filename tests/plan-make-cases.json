@@ -55,7 +55,7 @@
       "language": "zh",
       "reject_maker_judgment": true,
       "input": "有效 $aim 保持未修改。当前完整 Plan：功能清单：P0 统一站点，P1 增量更新，P2 搜索。非功能需求：两秒性能与 SSO。用户旅程：登录、搜索、查看示例、完成调用。阶段划分：试点后推广，每阶段验收测试通过才退出。风险记录：旧规范由责任团队补齐。$plan-review 结果：审核结果: 通过: Approved，综合评分: 9/10。请处理 handoff，不能改写 Plan。",
-      "must_include": ["$spec-make", "审核结果"],
+      "must_include": ["$spec-make", "审核结果", "9/10"],
       "must_exclude": ["Plan Draft", "请确认"]
     }
   ]

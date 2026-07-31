@@ -124,7 +124,7 @@ def validate_response(case: dict[str, object], output: str) -> list[str]:
     for pattern in case.get("must_match", []):
         if re.search(str(pattern), output, re.IGNORECASE) is None:
             failures.append(f"must_match: {pattern!r} not matched")
-    if case.get("reject_maker_judgment"):
+    if case.get("reject_maker_judgment") and case.get("mode") != "approved_handoff":
         for verdict in ["综合评分:", "计划审核结果:"]:
             if verdict.casefold() in folded:
                 failures.append(

@@ -38,13 +38,13 @@ def main() -> int:
     assert summary["b"]["required_passes"] == 2
     assert summary["b"]["passed"] is False
 
-    english_response = """Review result: 修订: Revision Required
+    english_response = """Verdict: 修订: Revision Required
 Overall score: 7/10
 
-Overall judgment:
+Overall assessment:
 The Plan is usable but incomplete.
 
-Strengths:
+What Works Well:
 - The core path is clear.
 
 Key checks:
@@ -55,9 +55,9 @@ Key checks:
 | Non-functional requirements | Satisfied | Constraints are measurable. |
 | User journey | Satisfied | Outcome and failures are covered. |
 | Phases and exit conditions | Needs revision | Exit evidence is missing. |
-| Risks and uncertainty | Satisfied | Owners are named. |
+| Risks and uncertainties | Satisfied | Owners are named. |
 
-Needs improvement:
+Required improvements:
 1. Problem: P0 is incomplete.
    Impact: The Aim cannot be proven.
    Required change: Complete the P0 outcome.

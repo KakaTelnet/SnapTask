@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from tmp_20260727_run_plan_make_evals import resolve_repeat, summarize_consensus
+from tmp_20260727_run_plan_make_evals import (
+    resolve_repeat,
+    summarize_consensus,
+    validate_response,
+)
 
 
 def main() -> int:
@@ -33,6 +37,29 @@ def main() -> int:
     }
     assert summary["b"]["required_passes"] == 2
     assert summary["b"]["passed"] is False
+
+    handoff_case = {
+        "mode": "approved_handoff",
+        "reject_maker_judgment": True,
+        "must_include": ["$spec-make"],
+    }
+    handoff_output = (
+        "完整 Plan 保持不变。\n"
+        "审核结果: 通过: Approved\n"
+        "综合评分: 9/10\n"
+        "下一步: 交给 $spec-make。"
+    )
+    assert validate_response(handoff_case, handoff_output) == []
+
+    discovery_case = {
+        "mode": "discovery",
+        "reject_maker_judgment": True,
+    }
+    discovery_failures = validate_response(
+        discovery_case,
+        "综合评分: 9/10\n待确认: P0 范围。",
+    )
+    assert any("maker emitted verdict marker" in item for item in discovery_failures)
     print("OK: plan-make strict-majority consensus valid")
     return 0
 

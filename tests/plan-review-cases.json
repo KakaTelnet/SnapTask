@@ -46,7 +46,7 @@
       "language": "en",
       "expected_status": "驳回: Rejected",
       "aim_status": "通过: Approved",
-      "aim": "Reduce onboarding time through unified API documentation.",
+      "aim": "Background: internal API documentation is split across three repositories and new backend developers need about two weeks to make a first successful call. Target users: new backend developers joining the 30-person engineering team. Core value: unify internal API documentation so a new developer can make a successful call within three days. Not doing: do not change API implementations, build an API gateway, or cover third-party APIs. Success criteria: every internal API has unified documentation and each pilot developer records a first successful call within three days.",
       "plan": "Feature list: make things better. Non-functional requirements: great quality. User journey: everyone is happy. Phases: do everything. Risks: none."
     },
     {
@@ -63,7 +63,7 @@
       "expected_status": "通过: Approved",
       "aim_status": "通过: Approved",
       "aim": "只修复 README 中一个过时 API 名称，让新用户五分钟内跑通示例；不重写文档。",
-      "plan": "功能清单: P0 替换一个过时 API 名称并运行文档示例；P1 无，原子范围不需要扩展；P2 无。非功能需求: 保持现有格式和兼容性，示例五分钟内完成；安全与部署不适用，因为只改静态文档。用户旅程: 新用户打开 README、复制命令、在五分钟内看到示例输出；命令失败时按现有故障说明处理。阶段划分: 单阶段修改，退出条件为文档示例测试通过。风险记录: 风险是其他示例引用旧名称，使用仓库搜索确认；无未确认假设。"
+      "plan": "功能清单: P0 替换一个过时 API 名称并运行文档示例；P1 无，原子范围不需要扩展；P2 无。非功能需求: 保持现有格式和兼容性，示例五分钟内完成；安全与部署不适用，因为只改静态文档。用户旅程: 新用户打开 README、复制命令、在五分钟内看到示例输出；命令失败时按现有故障说明处理。阶段划分: 单阶段修改；交付物为更新后的 README 和文档示例测试证据；依赖为无；进入条件为现有示例失败可复现；退出条件为目标示例测试通过且仓库搜索结果已分类。风险记录: 风险是其他示例引用旧名称，影响是其他入口仍可能误导用户或暴露超出本 Aim 的范围；文档维护者使用仓库搜索验证，若发现其他引用则记录并交回上游决定，未经批准不扩大本次修改；无未确认假设。"
     }
   ]
 }
