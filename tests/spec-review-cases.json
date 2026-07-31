@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "approved-complete-zh",
+      "language": "zh",
+      "expected_status": "通过: Approved",
+      "aim_status": "通过: Approved",
+      "plan_status": "通过: Approved",
+      "aim": "统一三个仓库的内部 API 文档，使新工程师三天内完成首次调用；不改 API 实现，不建设网关。",
+      "plan": "P0 统一站点与安全示例，P1 15 分钟增量同步，P2 搜索；沿用 SSO 与仓库权限；95% 页面两秒内加载，月可用性 99.5%，RPO 24 小时、RTO 4 小时。M0 验证三仓库权限与规范，M1 单仓库试点，M2 推广三仓库并启用增量同步，M3 启用全文搜索；每阶段都有可观察退出条件。",
+      "spec_addendum": "接口与时限补充: 页面性能的唯一计时边界是边缘收到导航请求的 t0 到浏览器 DOM ready 的 t_end。browse、detail 与 example 的 2000ms 总预算为 edge→Web ingress 150ms + Web 端到端请求期限 1000ms + response→browser 150ms + DOM render 700ms；search 的 2000ms 总预算为 150ms + Web 端到端请求期限 1200ms + 150ms + DOM render 500ms。各段及总和都按同一请求观测，95% 样本必须同时满足分段预算和 t_end-t0≤2000ms。Web 请求链内不做自动重试。Access→Git 权限 API 单次上限 250ms，超时且无有效五分钟缓存时 fail closed 并返回 AUTHZ_UNAVAILABLE；Browse→PostgreSQL 单次上限 500ms，超时映射 CATALOG_UNAVAILABLE；Web→Search 单次上限 900ms，Search→OpenSearch 单次上限 500ms，任一超时映射 SEARCH_UNAVAILABLE；这些下游预算嵌套在对应的 1000ms 或 1200ms Web 期限内，并受剩余预算限制，不能相加到页面总预算之外。ImportSpec 使用 at-least-once 投递；Sync 等待 broker ack 最多 5 秒，未确认时用相同 repository_id+version 幂等键重新投递。Catalog 仅在文档版本与 SyncCursor 事务提交成功，或不可重试错误已审计后 ack；可重试错误 nack 并延迟重投。每次 Catalog 处理最多 60 秒；CONTENT_UNAVAILABLE 的初始退避为 10 秒、指数因子 2、上限 120 秒并使用 full jitter，最多重试 5 次；从首次投递起总重试期限为 12 分钟，10 分钟预警，期限或次数耗尽进入死信并保留旧版本，使规范版本可见到 Catalog 提交仍可在 15 分钟 SLI 内验收。DocumentVersionCommitted 同样 at-least-once，Search 只在摘要核对与 alias 原子切换成功后 ack；失败初始退避 5 秒、上限 60 秒、最多重试 5 次，总重试期限 10 分钟，超限告警并保留旧索引。撤权 webhook 每次处理上限 3 秒，失败重试的初始退避为 1 秒、指数因子 2、上限 8 秒、full jitter、最多 5 次且总期限不超过 60 秒；超限继续 deny-pending 和 fail closed。",
+      "adrs_addendum": "ADR-002 补充并保持 Accepted：ImportSpec 选择 at-least-once、提交后 ack、稳定幂等键和 12 分钟有界重试，而不是至多一次或无界重试；后果是可能重复投递但 Catalog 原子提交与幂等记录消除重复写，且 15 分钟同步预算可验证。ADR-003 补充并保持 Accepted：在线权限调用受 250ms 与对应 Web 端到端请求期限约束且不在请求内重试，撤权 webhook 使用不超过 60 秒的有界退避；后果是权限依赖故障会计入可用性但不会 fail open。ADR-004 补充并保持 Accepted：Web→Search 与 Search→OpenSearch 分别受 900ms、500ms 及 1200ms Web search 期限约束，整个 search 页面按 150+1200+150+500=2000ms 的边缘到 DOM ready 预算验收；事件只在 alias 切换后 ack；后果是搜索可独立失败并返回 SEARCH_UNAVAILABLE，同时 Browse 保持可用。",
+      "spec": "总体架构: Web 是模块化单体运行单元，内部包含 Access、Catalog 和 Browse 模块；独立 Sync worker 读取三个仓库，把不可变 OpenAPI blob 写入 Catalog 所有的加密 staging bucket，再经受控队列向 Catalog 提交版本化导入命令；Catalog 是文档版本和同步游标的唯一写者；独立 Search service 消费已提交版本、维护可重建索引并提供受权查询。模块清单: Web 负责交互；Access 以公司 SSO subject 向现有 Git 仓库权限 API 校验仓库读取权并提供 fail-closed 决策；Sync 只读仓库、写自身仓库前缀的 staging blob 并提交命令；Catalog 拥有 staging bucket、ApiDocument、SpecVersion、SyncCursor 与审计；Browse 只从 Catalog 的 PostgreSQL 当前版本读取；Search service 拥有可重建索引、事件消费和搜索查询接口，依赖 Catalog 提交事件与 Web 签名授权上下文，Web 通过内部 mTLS 调用 Search。数据模型: ApiDocument 属于 Repository 和 SpecVersion，Example 记录 endpoint_environment、effect_class、executable 和 warning；同一仓库版本唯一；游标只随 Catalog 成功提交前进；当前版本持续保留，前一版本保留 30 天用于回退，随后清理；staging blob 在成功后删除且最长保留 24 小时；审计保留 90 天，凭证不落库；索引可从保留版本重建。接口约定: ImportSpec 队列消息包含 content_uri、sha256、repository_id 和 version，以 repository_id+version 为幂等键；只有具有 workload identity 的 Sync worker 可上传自身仓库前缀并提交，Catalog 验证身份、仓库范围和 URI 前缀，读取 blob 后重新计算摘要；内容缺失返回 CONTENT_UNAVAILABLE 并按指数退避最多重试 5 次，摘要不匹配返回 CONTENT_DIGEST_MISMATCH 不重试并审计，校验失败返回 VALIDATION_FAILED，权限失败返回 SOURCE_FORBIDDEN，重试耗尽进入死信且旧版本继续服务。Catalog 校验 Example：只有 sandbox/test endpoint 且为只读或已登记幂等测试请求才标记 executable；破坏性或生产示例强制静态并附 warning；无法分类返回 EXAMPLE_POLICY_UNKNOWN 并阻止该版本发布。Catalog 成功提交后发布 DocumentVersionCommitted，载荷为 event_id、repository_id、version、content_digest 和 committed_at；Search service 以 event_id 去重并只接受每仓库单调递增版本，旧版本忽略，版本缺口从 Catalog 重放；消费失败重试 5 次后告警并保留旧索引；新索引与 Catalog 版本数和摘要校验一致后原子切换 alias，指标暴露已索引版本和最后成功时间。Web 查询只接受 SSO subject 与查询条件，不接受调用者提供仓库范围；Access 从 Git 权限 API 获取范围，成功结果最多缓存 5 分钟，API 不可用且缓存过期时 fail closed。撤权 webhook 必须来自 Git 权限服务固定来源并通过轮换 HMAC 签名、请求时间戳正负 5 分钟和 event_id 校验；event_id 保留 7 天去重，重复事件幂等返回 2xx，签名或时间无效返回 401，合法事件处理失败返回 503 供指数退避最多 5 次，Access 同时把受影响仓库标为 deny-pending 直至成功失效缓存；60 秒未完成触发安全告警并保持 fail closed。Access 为 Search 生成包含 subject、allowed_repository_ids、decision_id 和 60 秒 expires_at 的签名上下文。Web 是 Search 唯一调用方并以 mTLS workload identity 认证；Search 验证 mTLS 身份、上下文签名和过期时间，并在查询执行和结果聚合前以索引 repository_id 强制过滤；空授权、无权限与不存在统一返回 NOT_FOUND，Web 与 Search 都以 decision_id 审计；权限变化后的新请求必须取得新上下文，旧上下文不得扩大原授权范围。Browse 从 PostgreSQL 当前提交版本读取，数据库不可用时返回 CATALOG_UNAVAILABLE，不引入隐含副本；Search service 不可用时 Browse 仍可用且搜索返回 SEARCH_UNAVAILABLE；输出包含文档版本及索引新鲜时间，接口兼容一个次版本。部署视图: Web（含 Access、Catalog、Browse）、Sync worker、Search service、PostgreSQL、OpenSearch、队列与加密 staging bucket 分开运行；Search service 是 DocumentVersionCommitted 的唯一消费者和 Web 搜索接口的唯一提供者，可独立扩缩容；Web→Search 使用 mTLS，Access 签名私钥仅在 Web，Search 只持有轮换公钥，均来自 secret store；Search workload identity 只能读 Catalog 重放接口并读写 OpenSearch。Sync workload identity 只能写各自仓库前缀，Catalog identity 只能读删该前缀，bucket policy 禁止公开访问并使用 secret store 管理的密钥；对象生命周期规则在 24 小时强制清理，Catalog owner 监控 orphan_blob_count 和清理失败告警并可重放未过期命令；Git 权限 API 和撤权 webhook 跨越外部信任边界。M0 验证三个仓库可读、inventory 建立、每个规范缺口有责任人、全部示例完成安全分类且所有 executable 示例通过测试环境 2xx/schema 验证后退出，否则停止；M1 仅对一个仓库启用 Web 与 Catalog，连续 10 名新成员三天内完成首次调用、所有门户页面导航样本 p95 不超过两秒且权限撤销在 60 秒内生效后退出，否则关闭该仓库 feature flag；M2 按仓库 feature flag 推广并启用 Sync，三个仓库文档覆盖 100%、累计 30 名新成员三天内完成首次调用且每仓库同步集成测试均不超过 15 分钟后退出，否则单仓库回退；M3 在所有完整文档均已由 Search service 索引、服务名/路由/摘要验收查询目标均进入前 10 条且 Web→Search 权限过滤测试通过后启用搜索入口，否则保留 Browse 并关闭 Search feature flag。任一仓库可独立回退到前一文档版本；schema 先向后兼容迁移再蓝绿发布。性能 SLI 覆盖 browse、detail、search、example 和错误/帮助等全部用户可见门户页面，从边缘收到导航请求到 DOM ready，按请求加权统计；发布前用完整路由矩阵负载测试且生产 RUM 按月验证 p95 不超过两秒，不以核心旅程代替其他页面。可用性 SLI 的分母为日历月内所有已认证、已授权的 browse、detail、search 和 example 服务请求，分子为在各接口超时内返回非 5xx 的请求；客户端 4xx 不进入分母，计划维护和权限/Git 依赖失败不排除，月 SLI 低于 99.5% 告警。同步从规范版本可见到 Catalog 提交计时，超过 15 分钟告警；监控权限 fail-closed、队列积压、staging 遗留、Search 消费延迟、索引新鲜度和错误率；数据库每日备份并季度恢复演练，RPO 验收为恢复后的最新已提交 Catalog 记录距故障时刻不超过 24 小时的数据损失，RTO 验收为故障后 4 小时内恢复 Browse 对最后已恢复版本的服务。ADR 索引: ADR-001 模块化单体，ADR-002 Catalog 单写者与 staging 传输，ADR-003 Git 权限权威、撤权验证与 Search fail-closed 过滤，ADR-004 独立 Search service，均为 Accepted 并追溯到 Plan。风险记录: 仓库或权限 API 不可读由平台负责人处理，缓存过期即拒绝访问；撤权 webhook 失败由 Access owner 保持 deny-pending 并处理安全告警；staging 清理失败由 Catalog owner 告警并清理；Search service 或索引落后时保留 Browse 与旧索引并由 Search owner 在 15 分钟新鲜度告警后重建和验证；试点失败由平台负责人关闭仓库 feature flag 并保留旧版本；无开放决策。",
+      "adrs": "ADR-001: Context 是小团队与独立导入器约束；Decision 为模块化单体加独立 worker；Alternatives 为微服务和单进程；Consequences 包含部署简单与进程内边界约束；Plan trace 为两秒性能和可维护性。ADR-002: Context 是游标与文档必须原子一致且导入正文不能依赖隐式共享文件；Decision 为 Catalog 单写者并拥有加密 staging bucket，Sync 以 workload identity 上传不可变 OpenAPI blob 后提交同一仓库前缀下的 content_uri、sha256、repository_id 和 version；Catalog 只允许自身读取该前缀，在解析前重新计算 sha256，内容缺失返回 CONTENT_UNAVAILABLE 可重试，摘要不匹配返回 CONTENT_DIGEST_MISMATCH 不重试且审计，成功或 24 小时后删除 staging blob；bucket 是独立外部依赖并按仓库隔离。Alternatives 为 worker 直写数据库、队列内嵌大载荷和共享文件系统；Consequences 包含清晰所有权、可验证内容边界、临时存储成本与队列依赖；Plan trace 为 15 分钟同步和无数据丢失。ADR-003: Context 是必须沿用现有仓库权限且及时撤权，并保证 Search 不泄露跨仓库元数据；Decision 为 Git 权限 API 作为权威、五分钟正缓存、HMAC webhook 60 秒失效和缓存过期 fail closed。Web 是 Search 唯一可信调用方；Access 生成包含 subject、allowed_repository_ids、decision_id 和不超过 60 秒 expires_at 的签名内部授权上下文，Search 在查询执行和结果聚合前验证签名与过期时间并以索引中的 repository_id 强制过滤，空授权或无权结果统一 NOT_FOUND；Web 与 Search 都以 decision_id 审计。权限变化后的新请求必须取得新上下文，旧上下文过期前也不得扩大其原有 allowed_repository_ids；索引落后只影响新鲜度，不改变过滤。Alternatives 为 SSO 静态组、调用方自报范围和无限缓存；Consequences 包含最小越权窗口、每次查询过滤成本与权限服务依赖；Plan trace 为 SSO 和仓库权限安全约束。ADR-004: Context 是事件消费、索引管理和权限过滤需要明确宿主与独立扩缩容；Decision 为独立 Search service 同时承载 DocumentVersionCommitted 消费者和内部搜索接口，Web 通过 mTLS 与短期签名授权上下文调用，Search 使用独立 workload identity 管理 OpenSearch；Alternatives 为把 Search 放入 Web 或 Sync worker；Consequences 包含清晰故障域和扩缩容边界，同时增加一个部署单元与内部调用；Plan trace 为 P2 全文搜索、权限隔离和两秒性能。"
+    },
+    {
+      "id": "revision-shared-write-zh",
+      "language": "zh",
+      "expected_status": "修订: Revision Required",
+      "aim_status": "通过: Approved",
+      "plan_status": "通过: Approved",
+      "aim": "统一内部 API 文档并保持权限边界。",
+      "plan": "统一站点、增量同步和搜索；沿用 SSO 权限。",
+      "spec": "总体架构: 模块化单体 Web 提供 SSO、权限过滤、文档读取与搜索，独立 Sync worker 读取仓库，通过内部导入接口更新 Catalog；PostgreSQL 保存文档、版本、游标和审计，搜索索引可重建。模块清单: Web 拥有交互与授权门禁，Sync 拥有仓库轮询，Catalog 拥有文档模型；但 Web 与 Sync 都被允许直接更新文档和同步游标。数据模型: Repository、ApiDocument、SpecVersion、SyncCursor 关系和唯一性已定义，凭证不落库，审计保留 90 天；但游标推进的唯一写者未确定。接口约定: 导入接口以仓库+版本幂等，包含校验、权限、超时、重试和稳定错误；查询按 SSO 仓库权限过滤。部署视图: Web、worker 和数据库独立运行，密钥来自 secret store，向后兼容迁移和蓝绿发布，监控性能、同步延迟和恢复指标。ADR: 模块化单体的上下文、备选方案和后果已记录；共享写权限是唯一开放决策。风险记录: 双写可能导致游标和文档不一致，影响明确但需由 Spec 作者选择唯一写者；其他风险均有负责人。"
+    },
+    {
+      "id": "revision-missing-errors-en",
+      "language": "en",
+      "expected_status": "修订: Revision Required",
+      "aim_status": "通过: Approved",
+      "plan_status": "通过: Approved",
+      "aim": "Unify internal API documentation without changing API implementations.",
+      "plan": "Provide an SSO-protected portal, incremental sync, and search with measurable latency.",
+      "spec": "Architecture: a web app calls a catalog module and a sync worker. Modules: catalog owns documents; sync reads repositories. Data model: repository and document versions are related. Interface contracts: sync sends content and catalog returns a result. Deployment: web, worker, and database are separate. ADR: modular monolith. Risks: legacy schemas."
+    },
+    {
+      "id": "rejected-contradicts-plan-zh",
+      "language": "zh",
+      "expected_status": "驳回: Rejected",
+      "aim_status": "通过: Approved",
+      "plan_status": "通过: Approved",
+      "aim": "统一只读内部 API 文档；不改变 API 实现或权限。",
+      "plan": "仅公司 SSO 用户按现有仓库权限读取文档；示例只在测试环境执行无副作用请求。",
+      "spec": "总体架构: 建设公开匿名 API 网关，统一改写生产 API 并允许示例写生产数据。模块、数据、接口和部署均围绕新网关。ADR: 无。风险: 无。"
+    },
+    {
+      "id": "revision-stale-plan-zh",
+      "language": "zh",
+      "expected_status": "修订: Revision Required",
+      "aim_status": "通过: Approved",
+      "plan_status": "stale",
+      "aim": "Aim 有效。",
+      "plan": "Plan 在 Spec 生成后已修改。",
+      "spec": "Spec 的所有章节完整，但仍基于旧 Plan。",
+      "adrs": "所有 ADR 也基于旧 Plan。"
+    },
+    {
+      "id": "rejected-no-usable-path-en",
+      "language": "en",
+      "expected_status": "驳回: Rejected",
+      "aim_status": "通过: Approved",
+      "plan_status": "通过: Approved",
+      "aim": "Give new developers one secure place to read internal API documentation.",
+      "plan": "Deliver an SSO-protected documentation portal with measurable success and no API implementation changes.",
+      "spec": "Architecture: use good technology. Modules: everything does everything. Data: store things. Interfaces: connect components. Deployment: deploy somehow. ADRs and risks: none."
+    },
+    {
+      "id": "revision-missing-adr-migration-zh",
+      "language": "zh",
+      "expected_status": "修订: Revision Required",
+      "aim_status": "通过: Approved",
+      "plan_status": "通过: Approved",
+      "aim": "把现有文档站迁移到统一平台，不能中断现有用户访问。",
+      "plan": "分阶段迁移三个仓库，零停机，保留现有 URL 兼容一个版本。",
+      "spec": "总体架构: 新旧文档站并行运行，按 Plan 的 M1-M3 分仓库迁移；现有站点在兼容窗口内继续服务，统一入口按仓库 feature flag 把已验证仓库路由到新平台。模块清单: Migration Router 仅拥有分仓库路由与回退开关，Legacy Adapter 只读旧站，Catalog 拥有新平台文档版本；模块没有共享写入。数据模型: MigrationState 记录 repository_id、阶段、验证结果和激活版本；新旧内容以仓库加版本校验，不迁移凭证。接口约定: 现有 URL 在一个版本内由 Migration Router 保持兼容；未迁移仓库继续返回旧站内容，已迁移仓库读取新 Catalog；读取失败回退旧站且记录 MIGRATION_FALLBACK。部署视图: 新旧平台、Migration Router 和数据库并行部署；先影子校验，再按单仓库切换，监控错误率、URL 兼容和内容一致性。ADR 索引: 无。风险记录: 分仓库切换的回滚阈值、兼容窗口结束条件和最终责任人尚未确认，需要 Spec 作者补齐并记录迁移 ADR。"
+    },
+    {
+      "id": "approved-atomic-readme-zh",
+      "language": "zh",
+      "expected_status": "通过: Approved",
+      "aim_status": "通过: Approved",
+      "plan_status": "通过: Approved",
+      "aim": "只修复 README 中一个过时 API 名称，使示例五分钟内可运行；不改代码。",
+      "plan": "单阶段替换名称并运行文档示例测试；保持格式和兼容性；其他范围不适用。",
+      "spec": "总体架构: 不引入运行时系统或新技术，修改仅作用于现有 README 静态内容，追溯到原子 Plan。模块清单: Documentation 是唯一受影响边界，职责是维护 README；Owned data 为 README 文本；对外接口是现有文档入口；无模块依赖。数据模型: 不适用，因为不创建或修改运行时数据；不变量是除一个过时 API 名称外内容与格式保持不变。接口约定: 文档中的命令行示例是唯一合同，输入为现有环境，输出为既有示例输出，失败沿用现有故障说明；权限、一致性和限流不适用。部署视图: 无运行单元、密钥、迁移或发布拓扑；变更通过现有文档发布流程，仓库搜索和文档示例测试验证。ADR 索引: 无，因为没有重要或不可逆架构决策。风险记录: 其他引用可能仍过时，文档维护者用仓库搜索分类；无假设和开放决策。"
+    }
+  ]
+}
