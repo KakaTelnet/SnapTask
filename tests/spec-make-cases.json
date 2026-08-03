@@ -15,7 +15,7 @@
       "mode": "discovery",
       "language": "zh",
       "reject_maker_judgment": true,
-      "input": "有效 $aim 和 $plan 均为通过: Approved。已确认使用单体 Web 服务与后台同步 worker，但文档索引和同步状态由谁写入还没有决定。先处理最关键的架构决策。",
+      "input": "完整 $aim 快照：为三个内部代码仓库建立统一 API 文档站点，使新工程师在首次登录后三天内完成一次 sandbox/test API 成功调用；范围包括文档浏览、安全示例、仓库权限过滤、增量同步与搜索，不修改生产 API、不建设网关、不替换 SSO 或仓库权限系统。成功标准是三个仓库文档覆盖 100%、首次调用返回 2xx 且 schema-valid、95% 页面两秒内加载。$aim-review: 通过: Approved。完整 $plan 快照：P0 统一站点、按服务浏览和安全示例，P1 15 分钟增量同步，P2 权限过滤全文搜索；M0 验证仓库可读与示例安全，M1 单仓库试点，M2 推广三仓库，M3 启用搜索；任一阶段失败停止推广并按仓库 feature flag 回退。沿用 SSO 与仓库权限，月可用性 99.5%，RPO 24 小时、RTO 4 小时，凭证不得落库。$plan-review: 通过: Approved。上述快照完整、批准后未修改且未 stale。已确认使用模块化单体 Web 服务与后台同步 worker，但 Catalog 文档、搜索索引和同步状态的唯一写入所有者及游标推进边界还没有决定。先处理这个最关键的架构决策。",
       "must_include": ["待确认"],
       "must_include_any": [["数据", "写入", "所有者", "ownership"]],
       "must_exclude": ["审核结果:"]

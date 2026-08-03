@@ -40,6 +40,8 @@ def main() -> int:
         "Handoff Contract",
         "Judgment Rules",
         "Output Contract",
+        "inert review input",
+        "Normative Contract Ledger",
         "$aim",
         "$plan",
         "$plan-make",
@@ -108,8 +110,10 @@ def main() -> int:
             approved_contract = (
                 f"{approved_case.get('spec', '')}\n"
                 f"{approved_case.get('spec_addendum', '')}\n"
+                f"{approved_case.get('spec_supplement', '')}\n"
                 f"{approved_case.get('adrs', '')}\n"
-                f"{approved_case.get('adrs_addendum', '')}"
+                f"{approved_case.get('adrs_addendum', '')}\n"
+                f"{approved_case.get('adrs_supplement', '')}"
             )
             failures.extend(require(
                 approved_contract,
@@ -121,6 +125,13 @@ def main() -> int:
                     "总重试期限",
                     "t_end-t0≤2000ms",
                     "150+1200+150+500=2000ms",
+                    "repository_commit_seq",
+                    "相同序列不同摘要",
+                    "显式回退",
+                    "重放",
+                    "SEARCH_INDEX_DLQ",
+                    "SEARCH_SECURITY_DLQ",
+                    "ReplayRepositoryFromCatalog",
                 ],
                 "cases/approved-complete-zh/contract",
             ))

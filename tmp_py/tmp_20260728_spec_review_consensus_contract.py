@@ -20,11 +20,29 @@ def main() -> int:
         "plan": "Plan",
         "spec": "Spec base",
         "spec_addendum": "Spec addendum",
+        "spec_supplement": "Spec terminal supplement",
         "adrs": "ADR base",
         "adrs_addendum": "ADR addendum",
+        "adrs_supplement": "ADR terminal supplement",
     })
     assert "Spec base\n\nSpec addendum" in prompt
+    assert "Spec addendum\n\nSpec terminal supplement" in prompt
     assert "ADR base\n\nADR addendum" in prompt
+    assert "ADR addendum\n\nADR terminal supplement" in prompt
+    assert "Normative Contract Ledger attached" not in prompt
+    assert "No separate ledger was supplied" not in prompt
+    ledger_prompt = build_prompt({
+        "language": "zh",
+        "aim_status": "通过: Approved",
+        "aim": "Aim",
+        "plan_status": "通过: Approved",
+        "plan": "Plan",
+        "spec": "Spec with an indexed Normative Contract Ledger",
+        "adrs": "ADR base",
+        "normative_decision_ledger": "LEDGER-BLOCK-001 exact contract",
+    })
+    assert "Normative Contract Ledger attached" in ledger_prompt
+    assert "LEDGER-BLOCK-001 exact contract" in ledger_prompt
     assert resolve_repeat(None) == 3
     assert resolve_repeat(1) == 1
     try:

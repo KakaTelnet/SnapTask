@@ -97,6 +97,9 @@ When all architecture dimensions are sufficiently resolved, generate one complet
 - Respond in the user's language.
 - Preserve every normative Aim and Plan decision.
 - Put every normative architecture decision in the complete Spec or an indexed ADR.
+- Preserve exact machine-verifiable contracts in full. When a confirmed decision supplies field lists, enums, Boolean predicates, closed reason sets, transition tables, evidence schemas, thresholds, time-window boundaries, signer rules, binding keys, expiry, or supersession semantics, keep those details in the owning Spec section, ADR, or an attached verbatim `Normative Contract Ledger`; a type name, summary, or `as confirmed` cross-reference without the attached ledger is not a normative substitute.
+- When the confirmed machine contracts are too large to duplicate safely, treat the supplied decision blocks as an immutable `Normative Contract Ledger` inside the complete Spec bundle. Keep the ledger verbatim in handoff, give its blocks stable identifiers, and add a coverage index from the main Spec modules, interfaces, risks, and ADRs to those blocks. The generated narrative may avoid duplicating ledger fields, but it must not contradict, weaken, hide, or detach the ledger.
+- Before emitting the draft, check every confirmed decision block against the complete Spec bundle. Use explicit contract tables, normative appendices, or the attached ledger; never shorten a complete contract by dropping fields or validation rules from the bundle.
 - Give every module a single responsibility, owned data, public interfaces, and explicit dependencies.
 - State success and failure semantics for every cross-module interface.
 - Explain why a field is not applicable instead of omitting it.
@@ -108,10 +111,10 @@ When all architecture dimensions are sufficiently resolved, generate one complet
 After user confirmation, hand the complete Spec and ADRs unchanged to `$spec-review`. The handoff contains only:
 
 1. The immutable approved `$aim` and `$plan` snapshots with their review results.
-2. The confirmed complete Spec and every indexed ADR.
+2. The confirmed complete Spec, every indexed ADR, and any indexed `Normative Contract Ledger` verbatim.
 3. Context the user authorized to clarify architecture facts.
 
-The complete Spec and indexed ADRs are the sole normative contract. Do not include hidden decisions, summary-only constraints, persuasion, a desired score, or a requested verdict.
+The complete Spec bundle -- main Spec, indexed ADRs, and any indexed `Normative Contract Ledger` -- is the sole normative contract. Do not include hidden decisions, summary-only constraints, persuasion, a desired score, or a requested verdict.
 
 ## Result Handling
 

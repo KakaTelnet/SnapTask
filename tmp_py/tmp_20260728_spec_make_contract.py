@@ -52,6 +52,8 @@ def main() -> int:
         "complete Spec",
         "Do not score",
         "sole normative contract",
+        "exact machine-verifiable contracts",
+        "Normative Contract Ledger",
         "总体架构",
         "模块清单",
         "数据模型",
@@ -120,6 +122,14 @@ def main() -> int:
                 "非功能约束",
                 "$aim-review: 通过: Approved",
                 "$plan-review: 通过: Approved",
+            ],
+            "discovery-data-ownership-zh": [
+                "完整 $aim 快照",
+                "完整 $plan 快照",
+                "$aim-review: 通过: Approved",
+                "$plan-review: 通过: Approved",
+                "未 stale",
+                "唯一写入所有者",
             ],
             "revision-complete-regeneration-zh": [
                 "完整 $aim 快照",

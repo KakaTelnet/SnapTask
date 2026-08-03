@@ -8,6 +8,7 @@ from pathlib import Path
 from tmp_20260728_run_spec_e2e_evals import (
     GENERATION_TIMEOUT_SECONDS,
     build_generation_prompt,
+    build_review_input,
     combined_architecture_decisions,
     load_cases,
     validate_generated_output,
@@ -21,9 +22,11 @@ HARNESS = ROOT / "tmp_py" / "tmp_20260728_run_spec_e2e_evals.py"
 
 def main() -> int:
     """Validate the compact E2E corpus without invoking a model."""
-    assert GENERATION_TIMEOUT_SECONDS >= 900
+    assert GENERATION_TIMEOUT_SECONDS >= 1800
     assert CASES.exists(), "missing tests/spec-e2e-cases.json"
     assert HARNESS.exists(), "missing Spec E2E harness"
+    harness_source = HARNESS.read_text(encoding="utf-8")
+    assert "REVIEW_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)" in harness_source
     payload = json.loads(CASES.read_text(encoding="utf-8"))
     assert payload.get("schema_version") == 1
     cases = load_cases()
@@ -237,6 +240,8 @@ def main() -> int:
         for key, value in case.items():
             if key.startswith("architecture_decisions_"):
                 assert str(value) in prompt
+        review_input = build_review_input(case, "# Spec Draft\nplaceholder")
+        assert review_input["normative_decision_ledger"] == decisions
 
     allowed_upstream_status = {
         "required_generation_fragments": ["Spec Draft", "部署视图"],

@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from tmp_20260728_run_spec_review_evals import (
+    OUTPUT_DIR as REVIEW_OUTPUT_DIR,
     build_codex_command,
     format_codex_failure,
     resolve_repeat,
@@ -20,7 +21,7 @@ from tmp_20260728_run_spec_review_evals import (
 ROOT = Path(__file__).resolve().parents[1]
 CASES_PATH = ROOT / "tests" / "spec-e2e-cases.json"
 OUTPUT_DIR = Path("/private/tmp/snap-spec-e2e-evals")
-GENERATION_TIMEOUT_SECONDS = 900
+GENERATION_TIMEOUT_SECONDS = 1800
 
 
 def parse_args() -> argparse.Namespace:
@@ -60,16 +61,39 @@ def build_generation_prompt(case: dict[str, object]) -> str:
     return (
         "First read and follow skills/spec-make/SKILL.md and every reference it requires. "
         "Use only the supplied artifacts; do not inspect unrelated repository files. Aim and "
-        "Plan are approved and every architecture decision below is confirmed. Generate the "
+        "Plan are approved and every architecture decision below is confirmed. Treat the decision "
+        "blocks as an immutable Normative Contract Ledger that remains attached verbatim to the "
+        "complete Spec bundle. Generate the "
         "complete Spec Draft and required ADRs now without asking another discovery question. "
+        "Include a Normative Contract Ledger coverage index in the main Spec; map modules, "
+        "interfaces, risks, and ADRs to ledger blocks instead of duplicating every ledger field. "
         "Do not review or score it. Respond in Chinese while preserving supplied English "
         "labels.\n\n"
         f"Aim status:\n{case['aim_status']}\n\n"
         f"Approved $aim:\n{case['aim']}\n\n"
         f"Plan status:\n{case['plan_status']}\n\n"
         f"Approved $plan:\n{case['plan']}\n\n"
-        f"Confirmed architecture decisions:\n{decisions}"
+        f"Normative Contract Ledger -- confirmed architecture decisions:\n{decisions}"
     )
+
+
+def build_review_input(
+    case: dict[str, object],
+    generated_output: str,
+) -> dict[str, object]:
+    """Build the complete generated Spec bundle for isolated review."""
+    return {
+        "id": case["id"],
+        "language": case["language"],
+        "aim_status": case["aim_status"],
+        "aim": case["aim"],
+        "plan_status": case["plan_status"],
+        "plan": case["plan"],
+        "spec": generated_output,
+        "adrs": "Included inline in the generated Spec output.",
+        "normative_decision_ledger": combined_architecture_decisions(case),
+        "expected_status": case["expected_review_status"],
+    }
 
 
 def validate_generated_output(
@@ -160,6 +184,7 @@ def main() -> int:
     if codex is None:
         raise SystemExit("codex executable not found")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    REVIEW_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     generation_results: list[dict[str, object]] = []
     e2e_results: list[dict[str, object]] = []
     for case in cases:
@@ -167,17 +192,7 @@ def main() -> int:
             generation = generate_case(codex, case, run_number)
             generation_results.append(generation)
             if generation["passed"]:
-                review_input = {
-                    "id": case["id"],
-                    "language": case["language"],
-                    "aim_status": case["aim_status"],
-                    "aim": case["aim"],
-                    "plan_status": case["plan_status"],
-                    "plan": case["plan"],
-                    "spec": generation["output"],
-                    "adrs": "Included inline in the generated Spec output.",
-                    "expected_status": case["expected_review_status"],
-                }
+                review_input = build_review_input(case, str(generation["output"]))
                 review = review_case(codex, review_input, run_number)
             else:
                 review = {
