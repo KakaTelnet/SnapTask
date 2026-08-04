@@ -80,7 +80,7 @@ def load_fixture_cases() -> list[dict[str, object]]:
 
     cases: list[dict[str, object]] = []
     for entry in manifest.get("cases", []):
-        fixture_path = ROOT / str(entry["path"])
+        fixture_path = MANIFEST_PATH.parent / str(entry["path"])
         text = fixture_path.read_text(encoding="utf-8")
         bundle = _extract_bundle(text, dict(entry["payload"]), fixture_path)
         for field, value in bundle.items():

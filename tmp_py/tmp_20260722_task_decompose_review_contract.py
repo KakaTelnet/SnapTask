@@ -67,7 +67,7 @@ def validate_manifest(failures: list[str]) -> None:
     if actual_distribution != expected_distribution:
         failures.append(f"fixtures: unexpected status distribution {actual_distribution}")
 
-    paths = [ROOT / str(case.get("path", "")) for case in cases]
+    paths = [MANIFEST.parent / str(case.get("path", "")) for case in cases]
     expected_paths = set(FIXTURE_DIR.iterdir()) if FIXTURE_DIR.exists() else set()
     if set(paths) != expected_paths:
         failures.append("fixtures: manifest paths do not exactly cover fixture directory")
