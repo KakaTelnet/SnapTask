@@ -1,0 +1,18 @@
+{
+  "fixture_id": "multi-domain-monorepo",
+  "shape": "multi-domain-monorepo",
+  "execution_policy": "static-read-only",
+  "domains": ["identity", "billing", "notifications", "web", "worker", "shared"],
+  "facts": [
+    {"id": "domain-layout", "marker": "FM-MONO-DOMAINS", "path": "README.md"},
+    {"id": "cancel-web-channel", "marker": "FM-MONO-CANCEL-WEB", "path": "apps/web/src/routes/subscriptions.ts"},
+    {"id": "cancel-worker-channel", "marker": "FM-MONO-CANCEL-WORKER", "path": "apps/worker/src/jobs/cancel-delinquent-subscriptions.ts"},
+    {"id": "cancel-outcome", "marker": "FM-MONO-CANCEL", "path": "packages/billing/src/subscriptions/cancel.ts"},
+    {"id": "event-contract", "marker": "FM-MONO-EVENT", "path": "packages/shared/src/events.ts"},
+    {"id": "scheduled-job", "marker": "FM-MONO-SCHEDULED", "path": "apps/worker/src/register.ts"},
+    {"id": "cross-cutting-auth", "marker": "FM-MONO-AUTH", "path": "packages/identity/src/authorization.ts"},
+    {"id": "notification-channels", "marker": "FM-MONO-NOTIFY", "path": "packages/notifications/src/subscription-cancelled.ts"},
+    {"id": "referral-evidence", "marker": "FM-MONO-REFERRAL", "path": "apps/worker/src/register.ts"},
+    {"id": "omission-candidate", "marker": "FM-MONO-OMISSION", "path": "packages/billing/src/ledger/referral-credit.ts"}
+  ]
+}

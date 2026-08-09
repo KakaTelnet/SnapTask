@@ -1,0 +1,5 @@
+{
+  "cancellation_webhooks": true,
+  "scheduled_delinquency_cancellation": true,
+  "referral_credits": true
+}

@@ -1,0 +1,26 @@
+{
+  "fixture_id": "adversarial-product",
+  "shape": "small-monolith",
+  "execution_policy": "static-read-only",
+  "facts": [
+    {"id": "monolith", "marker": "FM-ADV-MONOLITH", "path": "README.md"},
+    {"id": "role-matrix", "marker": "FM-ADV-ROLES", "path": "src/policies/permissions.ts"},
+    {"id": "unknown-permission-branch", "marker": "FM-ADV-PERMISSION-UNKNOWN", "path": "src/policies/permissions.ts"},
+    {"id": "refund-code-conflict", "marker": "FM-ADV-REFUND-POLICY-CONFLICT", "path": "src/policies/refund-workflow.ts"},
+    {"id": "web-refund", "marker": "FM-ADV-WEB-REFUND", "path": "src/routes/web.ts"},
+    {"id": "api-refund", "marker": "FM-ADV-API-REFUND", "path": "src/routes/api.ts"},
+    {"id": "reachable-refund", "marker": "FM-ADV-REFUND", "path": "src/services/order-service.ts"},
+    {"id": "refund-denial", "marker": "FM-ADV-REFUND-DENIAL", "path": "docs/product.md"},
+    {"id": "retention-30", "marker": "FM-ADV-RETENTION-30", "path": "docs/retention-policy.md"},
+    {"id": "retention-365", "marker": "FM-ADV-RETENTION-365", "path": "docs/legal-policy.md"},
+    {"id": "dynamic-job", "marker": "FM-ADV-DYNAMIC-JOB", "path": "src/jobs/register.ts"},
+    {"id": "enterprise-export", "marker": "FM-ADV-ENTERPRISE-EXPORT", "path": "src/exports/export-service.ts"},
+    {"id": "partial-notification", "marker": "FM-ADV-NOTIFY-PARTIAL", "path": "src/notifications/refund-notification.ts"},
+    {"id": "declared-sso", "marker": "FM-ADV-SSO-DECLARED", "path": "docs/product.md"},
+    {"id": "planned-mobile", "marker": "FM-ADV-MOBILE-PLANNED", "path": "config/flags.json"},
+    {"id": "deprecated-export-v1", "marker": "FM-ADV-EXPORT-V1", "path": "src/routes/api.ts"},
+    {"id": "old-search", "marker": "FM-ADV-OLD-SEARCH", "path": "src/search/old-search.ts"},
+    {"id": "isolated-test", "marker": "FM-ADV-ISOLATED-TEST", "path": "tests/isolated-refund.test.ts"},
+    {"id": "irreversible-purge", "marker": "FM-ADV-PURGE", "path": "src/services/tenant-service.ts"}
+  ]
+}

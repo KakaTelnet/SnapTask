@@ -1,0 +1,13 @@
+{
+  "events": {
+    "subscription.cancelled": {
+      "producer": "billing",
+      "consumers": ["notifications"],
+      "channels": ["web", "scheduled-job"]
+    },
+    "referral.qualified": {
+      "producer": "notifications",
+      "consumers": ["billing"]
+    }
+  }
+}

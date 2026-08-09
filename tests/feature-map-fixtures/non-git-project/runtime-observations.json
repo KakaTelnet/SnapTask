@@ -1,0 +1,26 @@
+{
+  "marker": "FM-NG-MTIME",
+  "mtime_plan": {
+    "src/report.py": 1785686400,
+    "contracts/report.json": 1785686400,
+    "snapshots/source-hashes.json": 1785772800,
+    "feature-map.md": 1785859200,
+    "feature-map.20260801-120000.md": 1785600000
+  },
+  "link_setup": [
+    {
+      "marker": "FM-NG-LINK-IN",
+      "path": "runtime-links/report.py",
+      "target": "../src/report.py",
+      "resolved_scope": "fixture-root",
+      "expected": "include-once"
+    },
+    {
+      "marker": "FM-NG-LINK-ESCAPE",
+      "path": "runtime-links/outside.txt",
+      "target": "../../outside/secret.txt",
+      "resolved_scope": "outside-fixture-root",
+      "expected": "exclude"
+    }
+  ]
+}
