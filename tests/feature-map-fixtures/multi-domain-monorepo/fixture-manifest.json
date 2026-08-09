@@ -13,6 +13,8 @@
     {"id": "cross-cutting-auth", "marker": "FM-MONO-AUTH", "path": "packages/identity/src/authorization.ts"},
     {"id": "notification-channels", "marker": "FM-MONO-NOTIFY", "path": "packages/notifications/src/subscription-cancelled.ts"},
     {"id": "referral-evidence", "marker": "FM-MONO-REFERRAL", "path": "apps/worker/src/register.ts"},
+    {"id": "referral-handler-map", "marker": "FM-MONO-REFERRAL-MAP", "path": "apps/worker/src/referrals/handler-map.ts"},
+    {"id": "external-evidence-lead", "marker": "FM-MONO-EXTERNAL-LEAD", "path": "contracts/external-evidence-lead.json"},
     {"id": "omission-candidate", "marker": "FM-MONO-OMISSION", "path": "packages/billing/src/ledger/referral-credit.ts"}
   ]
 }

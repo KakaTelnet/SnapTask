@@ -6,6 +6,7 @@
     {"id": "monolith", "marker": "FM-ADV-MONOLITH", "path": "README.md"},
     {"id": "role-matrix", "marker": "FM-ADV-ROLES", "path": "src/policies/permissions.ts"},
     {"id": "unknown-permission-branch", "marker": "FM-ADV-PERMISSION-UNKNOWN", "path": "src/policies/permissions.ts"},
+    {"id": "delegated-role-map", "marker": "FM-ADV-DELEGATED-ROLE-MAP", "path": "config/delegated-roles.json"},
     {"id": "refund-code-conflict", "marker": "FM-ADV-REFUND-POLICY-CONFLICT", "path": "src/policies/refund-workflow.ts"},
     {"id": "web-refund", "marker": "FM-ADV-WEB-REFUND", "path": "src/routes/web.ts"},
     {"id": "api-refund", "marker": "FM-ADV-API-REFUND", "path": "src/routes/api.ts"},
