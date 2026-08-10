@@ -876,11 +876,9 @@ def _lfs_required(root: Path) -> bool:
 
 def _submodule_state(root: Path) -> list[dict[str, Any]]:
     states: list[dict[str, Any]] = []
-    root_resolved = root.resolve()
     common_raw = _git_bytes(root, "rev-parse", "--git-common-dir").strip()
     common_text = _decode_git_path(common_raw)
     common_dir = (root / common_text).resolve() if not Path(common_text).is_absolute() else Path(common_text).resolve()
-    modules_root = (common_dir / "modules").resolve()
     gitlinks = [
         (entry["path"], entry["object_id"])
         for entry in _tracked_index_entries(root)
@@ -890,12 +888,14 @@ def _submodule_state(root: Path) -> list[dict[str, Any]]:
         relative = Path(path)
         candidate = root / relative
         try:
-            resolved = candidate.resolve()
-            resolved.relative_to(root_resolved)
-        except (OSError, ValueError):
-            raise ContractError(f"submodule path escapes analysis_root: {path}")
-        if relative.is_absolute() or ".." in relative.parts or _path_has_reparse(root, candidate):
-            raise ContractError(f"submodule path is unsafe: {path}")
+            _guard_relative_path(root, relative, "submodule path")
+            expected_gitdir = _guard_relative_path(
+                common_dir,
+                Path("modules") / relative,
+                "submodule gitdir",
+            )
+        except ContractError:
+            raise
         git_entry = candidate / ".git"
         actual = ""
         if git_entry.exists() or git_entry.is_symlink():
@@ -908,13 +908,12 @@ def _submodule_state(root: Path) -> list[dict[str, Any]]:
             if not git_text.startswith("gitdir:"):
                 raise ContractError(f"submodule gitdir file is invalid: {path}")
             gitdir_value = git_text.split(":", 1)[1].strip()
-            gitdir = (candidate / gitdir_value).resolve()
-            expected_gitdir = (modules_root / relative).resolve()
-            try:
-                gitdir.relative_to(modules_root)
-            except ValueError:
-                raise ContractError(f"submodule gitdir escapes parent modules: {path}")
-            if gitdir != expected_gitdir:
+            declared_gitdir = Path(
+                os.path.abspath(os.path.join(candidate, gitdir_value))
+            )
+            if os.path.normcase(str(declared_gitdir)) != os.path.normcase(
+                str(expected_gitdir)
+            ):
                 raise ContractError(f"submodule gitdir does not match gitlink path: {path}")
             actual = _git(candidate, "rev-parse", "HEAD", allow_failure=True)
         states.append(
@@ -938,17 +937,22 @@ def _is_reparse(path: Path) -> bool:
     return stat_module.S_ISLNK(details.st_mode) or bool(attributes & 0x400)
 
 
-def _path_has_reparse(root: Path, candidate: Path) -> bool:
-    current = root
-    try:
-        parts = candidate.relative_to(root).parts
-    except ValueError:
-        return True
-    for part in parts:
+def _guard_relative_path(base: Path, relative: Path, label: str) -> Path:
+    lexical = Path(relative)
+    if lexical.is_absolute() or lexical.drive or ".." in lexical.parts:
+        raise ContractError(f"{label} is not a safe lexical relative path: {relative}")
+    current = Path(base)
+    for part in lexical.parts:
         current = current / part
         if _is_reparse(current):
-            return True
-    return False
+            raise ContractError(f"{label} crosses a symlink, junction, or reparse point: {relative}")
+    try:
+        base_resolved = Path(base).resolve()
+        resolved = current.resolve(strict=False)
+        resolved.relative_to(base_resolved)
+    except (OSError, ValueError) as exc:
+        raise ContractError(f"{label} resolves outside its trusted root: {relative}") from exc
+    return resolved
 
 
 def _lfs_state(root: Path) -> dict[str, Any]:
@@ -981,7 +985,13 @@ def _lfs_state(root: Path) -> dict[str, Any]:
     unsupported: list[str] = []
     files: list[dict[str, str]] = []
     for relative in sorted(lfs_paths):
-        path = root / relative
+        try:
+            path = _guard_relative_path(root, Path(relative), "tracked LFS path")
+        except ContractError:
+            state = "reparse-unsupported"
+            unsupported.append(relative)
+            files.append({"path": relative, "state": state})
+            continue
         index_mode = modes.get(relative, "")
         if index_mode == "120000" or _is_reparse(path):
             state = "symlink-unsupported"

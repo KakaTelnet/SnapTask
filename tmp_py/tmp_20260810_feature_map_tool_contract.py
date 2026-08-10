@@ -1382,5 +1382,71 @@ class GitPathRound3Contract(unittest.TestCase):
             self.assertIn({"path": "linked.bin", "state": "symlink-unsupported"}, state["files"])
 
 
+class ReparseGuardRound4Contract(unittest.TestCase):
+    def test_ReparseGuard_submodule_rejects_common_modules_parent_reparse_before_git(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            child = root / "child"
+            create_git_repository(child)
+            parent = root / "parent"
+            create_git_repository(parent)
+            run_git(parent, "-c", "protocol.file.allow=always", "submodule", "add", child.as_uri(), "vendor/child")
+            real_reparse = tool._is_reparse
+            def modules_is_reparse(path: Path) -> bool:
+                return path.name == "modules" or real_reparse(path)
+            with mock.patch.object(tool, "_is_reparse", modules_is_reparse):
+                with self.assertRaisesRegex(tool.ContractError, "reparse"):
+                    tool._submodule_state(parent)
+            modules = parent / ".git" / "modules"
+            outside_modules = root / "outside-modules"
+            modules.rename(outside_modules)
+            try:
+                modules.symlink_to(outside_modules, target_is_directory=True)
+            except OSError:
+                pass
+            else:
+                with self.assertRaisesRegex(tool.ContractError, "reparse"):
+                    tool._submodule_state(parent)
+
+    def test_ReparseGuard_lfs_rejects_parent_reparse_without_reading_target(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "repo"
+            create_git_repository(root)
+            (root / ".gitattributes").write_text("assets/*.bin filter=lfs\n", encoding="utf-8")
+            (root / "assets").mkdir()
+            (root / "assets" / "data.bin").write_bytes(b"hydrated")
+            run_git(root, "add", ".gitattributes", "assets/data.bin")
+            run_git(root, "commit", "-m", "track lfs content")
+            real_reparse = tool._is_reparse
+            def assets_is_reparse(path: Path) -> bool:
+                return path.name == "assets" or real_reparse(path)
+            real_read = tool.Path.read_bytes
+            def guarded_read(path: Path) -> bytes:
+                if path.name == "data.bin":
+                    raise AssertionError("LFS content behind parent reparse must not be read")
+                return real_read(path)
+            with mock.patch.object(tool, "_is_reparse", assets_is_reparse), mock.patch.object(
+                tool.Path, "read_bytes", guarded_read
+            ):
+                state = tool._lfs_state(root)
+            self.assertEqual(state["unsupported_files"], ["assets/data.bin"])
+            self.assertIn(
+                {"path": "assets/data.bin", "state": "reparse-unsupported"},
+                state["files"],
+            )
+            assets = root / "assets"
+            outside_assets = root.parent / "outside-assets"
+            assets.rename(outside_assets)
+            try:
+                assets.symlink_to(outside_assets, target_is_directory=True)
+            except OSError:
+                pass
+            else:
+                actual = tool._lfs_state(root)
+                self.assertEqual(actual["unsupported_files"], ["assets/data.bin"])
+
+
 if __name__ == "__main__":
     unittest.main()
