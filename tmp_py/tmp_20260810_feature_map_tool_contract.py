@@ -92,7 +92,7 @@ def minimal_session() -> dict[str, object]:
         "session_id": "session-1",
         "snapshot_id": "snapshot-1",
         "artifact_revision": 0,
-        "current_phase": "preflight",
+        "current_phase": "INPUT_CONFIRMATION",
         "focus_lock": {},
         "decisions": [],
         "pending_question": None,
@@ -104,6 +104,23 @@ def minimal_session() -> dict[str, object]:
         "created_at": "2026-08-10T00:00:00Z",
         "updated_at": "2026-08-10T00:00:00Z",
     }
+
+
+def bootstrap_request(root: Path, **overrides: object) -> dict[str, object]:
+    project = root / "project"
+    project.mkdir(exist_ok=True)
+    request: dict[str, object] = {
+        "objective": "Map the product behavior.",
+        "source_kind": "local",
+        "project_source": str(project),
+        "analysis_root": str(project),
+        "evidence_base": str(project),
+        "confirmed_scope": [],
+        "explicit_non_goals": [],
+        "permission_boundaries": {},
+    }
+    request.update(overrides)
+    return request
 
 
 def minimal_packet() -> dict[str, object]:
@@ -310,6 +327,15 @@ class CliSchemaContract(unittest.TestCase):
                 "lint": ["--session-root", str(root / "session"), "--snapshot", str(inputs["snapshot"]), "--graph", str(inputs["graph"]), "--markdown", str(root / "draft.md")],
             }
             self.assertEqual(len(commands), 15)
+            invalid_missing_session = {
+                "session-status",
+                "session-next",
+                "session-record",
+                "session-checkpoint",
+                "session-transition",
+                "session-resume",
+                "session-invalidate",
+            }
             for command, arguments in commands.items():
                 with self.subTest(command=command):
                     completed = subprocess.run(
@@ -318,15 +344,17 @@ class CliSchemaContract(unittest.TestCase):
                         capture_output=True,
                         text=True,
                     )
-                    expected = {"command": command, "status": "BLOCKED_PREREQUISITE"}
-                    self.assertEqual(completed.returncode, 3)
+                    status = "INVALID_INPUT" if command in invalid_missing_session else "BLOCKED_PREREQUISITE"
+                    expected = {"command": command, "status": status}
+                    self.assertEqual(completed.returncode, 2 if command in invalid_missing_session else 3)
                     self.assertEqual(json.loads(completed.stdout), expected)
                     self.assertEqual(
                         completed.stdout,
                         json.dumps(expected, sort_keys=True) + "\n",
                     )
                     self.assertEqual(len(completed.stdout.splitlines()), 1)
-                    self.assertIn("blocked prerequisite", completed.stderr)
+                    diagnostic = "error:" if command in invalid_missing_session else "blocked prerequisite"
+                    self.assertIn(diagnostic, completed.stderr)
 
     def test_CliSchema_load_json_rejects_non_object(self) -> None:
         tool = load_tool()
@@ -568,6 +596,423 @@ class CliSchemaContract(unittest.TestCase):
         for label, payload in invalid_cases.items():
             with self.subTest(label=label):
                 self.assertTrue(tool.validate_graph(payload, session), label)
+
+
+class SessionStateContract(unittest.TestCase):
+    PHASES = (
+        "INPUT_CONFIRMATION",
+        "SNAPSHOT",
+        "GOVERNANCE",
+        "INVENTORY",
+        "INITIAL_RECONNAISSANCE",
+        "PRODUCT_MODEL",
+        "INVESTIGATION_PLANNING",
+        "DOMAIN_INVESTIGATION",
+        "NORMALIZATION",
+        "EVIDENCE_ADJUDICATION",
+        "DEEP_RESEARCH",
+        "OMISSION_AUDIT",
+        "FINAL_VALIDATION",
+        "RENDER",
+        "COMPLETE",
+    )
+    EVENT_KINDS = {
+        "question-opened",
+        "decision-recorded",
+        "decision-superseded",
+        "permission-requested",
+        "permission-resolved",
+        "artifact-recorded",
+        "task-created",
+        "task-transitioned",
+        "failure-recorded",
+        "degradation-approved",
+        "human-review-requested",
+        "human-review-recorded",
+    }
+
+    def setUp(self) -> None:
+        self.tool = load_tool()
+
+    def _initialized(self, root: Path, **overrides: object) -> tuple[Path, dict[str, object]]:
+        session_root = root / "session"
+        request = bootstrap_request(
+            root,
+            output_path=str(root / "feature-map.md"),
+            output_language="English",
+            requested_ref=None,
+            **overrides,
+        )
+        return session_root, self.tool.init_session(request, session_root)
+
+    def _record_artifact(
+        self,
+        session: dict[str, object],
+        artifact_id: str,
+        artifact_type: str,
+        **values: object,
+    ) -> None:
+        event = {
+            "kind": "artifact-recorded",
+            "artifact": {
+                "artifact_id": artifact_id,
+                "artifact_type": artifact_type,
+                "status": "VALID",
+                "snapshot_id": session["snapshot_id"],
+                "producing_phase": session["current_phase"],
+                "decision_dependencies": [],
+                "task_dependencies": [],
+                **values,
+            },
+        }
+        self.tool.record_event(session, event)
+
+    def test_SessionState_bootstrap_starts_before_output_ref_or_language_are_known(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session_root = root / "session"
+            session = self.tool.init_session(bootstrap_request(root), session_root)
+
+            self.assertEqual(session["current_phase"], "INPUT_CONFIRMATION")
+            self.assertIsNone(session["snapshot_id"])
+            self.assertIsNone(session["focus_lock"]["output_path"])
+            self.assertIsNone(session["focus_lock"]["requested_ref"])
+            self.assertIsNone(session["focus_lock"]["output_language"])
+            self.assertEqual(session["pending_question"]["decision_key"], "output_path")
+            self.assertEqual(self.tool.load_session(session_root), session)
+            self.assertTrue((session_root / "checkpoint.jsonl").is_file())
+            self.assertEqual(self.tool.validate_session(session), [])
+
+    def test_SessionState_allows_only_one_pending_question_and_never_reasks_valid_decision(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session_root = root / "session"
+            session = self.tool.init_session(bootstrap_request(root), session_root)
+            with self.assertRaises(self.tool.PrerequisiteError):
+                self.tool.record_event(
+                    session,
+                    {
+                        "kind": "question-opened",
+                        "question": {
+                            "question_id": "question-language",
+                            "decision_key": "output_language",
+                            "prompt": "Which language?",
+                        },
+                    },
+                )
+
+            decision = {
+                "kind": "decision-recorded",
+                "decision": {
+                    "decision_id": "decision-output-1",
+                    "decision_key": "output_path",
+                    "question": "Where should the map be written?",
+                    "original_answer": str(root / "feature-map.md"),
+                    "conclusion": str(root / "feature-map.md"),
+                    "focus_field": "output_path",
+                    "affected_phases": ["INPUT_CONFIRMATION"],
+                },
+            }
+            self.tool.record_event(session, decision)
+            first_revision = session["artifact_revision"]
+            self.tool.record_event(session, decision)
+            self.assertEqual(len(session["decisions"]), 1)
+            self.assertEqual(session["artifact_revision"], first_revision)
+            self.assertNotEqual(self.tool.next_action(session).get("decision_key"), "output_path")
+
+    def test_SessionState_conflicting_decision_requires_explicit_supersession(self) -> None:
+        session = minimal_session()
+        original = {
+            "decision_id": "decision-language-1",
+            "decision_key": "output_language",
+            "question": "Which language?",
+            "original_answer": "English",
+            "conclusion": "English",
+            "focus_field": "output_language",
+            "affected_phases": ["RENDER"],
+        }
+        self.tool.record_event(session, {"kind": "decision-recorded", "decision": original})
+        conflicting = {**original, "decision_id": "decision-language-2", "conclusion": "Chinese"}
+        with self.assertRaises(self.tool.PrerequisiteError):
+            self.tool.record_event(session, {"kind": "decision-recorded", "decision": conflicting})
+
+        self.tool.record_event(
+            session,
+            {
+                "kind": "decision-superseded",
+                "decision": conflicting,
+                "supersedes_decision_id": "decision-language-1",
+            },
+        )
+        self.assertEqual([item["revision"] for item in session["decisions"]], [1, 2])
+        self.assertFalse(session["decisions"][0]["valid"])
+        self.assertTrue(session["decisions"][1]["valid"])
+        self.assertEqual(session["focus_lock"]["output_language"], "Chinese")
+
+    def test_SessionState_transition_order_and_each_required_prerequisite(self) -> None:
+        session = minimal_session()
+        session["snapshot_id"] = "snapshot-1"
+        session["focus_lock"] = {
+            "project_source": "project",
+            "source_kind": "local",
+            "output_path": "feature-map.md",
+            "requested_ref": None,
+            "output_language": "English",
+        }
+        for current, target in zip(self.PHASES, self.PHASES[1:]):
+            session["current_phase"] = current
+            if target == "PRODUCT_MODEL":
+                self.assertIn("accepted reconnaissance", " ".join(self.tool.allowed_transition(session, target)))
+                self._record_artifact(session, "recon-1", "reconnaissance", status="ACCEPTED")
+            elif target == "NORMALIZATION":
+                self.assertIn("closed investigation plan", " ".join(self.tool.allowed_transition(session, target)))
+                self._record_artifact(session, "plan-1", "investigation_plan", status="CLOSED")
+            elif target == "OMISSION_AUDIT":
+                for task_id, category in (
+                    ("low-1", "low-confidence"),
+                    ("conflict-1", "conflict"),
+                    ("impact-1", "high-impact-required"),
+                ):
+                    self.tool.record_event(
+                        session,
+                        {
+                            "kind": "task-created",
+                            "task": {
+                                "task_id": task_id,
+                                "category": category,
+                                "status": "PLANNED",
+                                "snapshot_id": "snapshot-1",
+                            },
+                        },
+                    )
+                self.assertIn("incomplete required research", " ".join(self.tool.allowed_transition(session, target)))
+                for task_id in ("low-1", "conflict-1", "impact-1"):
+                    for status in ("QUEUED", "RUNNING", "SUBMITTED", "SCHEMA_VALID", "ACCEPTED"):
+                        self.tool.record_event(
+                            session,
+                            {"kind": "task-transitioned", "task_id": task_id, "to": status},
+                        )
+            elif target == "FINAL_VALIDATION":
+                self.assertIn("clear comparative audit", " ".join(self.tool.allowed_transition(session, target)))
+                self._record_artifact(session, "audit-1", "omission_audit", outcome="CLEAR")
+            elif target == "RENDER":
+                session["focus_lock"]["snapshot_stable"] = False
+                self.assertIn("stable snapshot", " ".join(self.tool.allowed_transition(session, target)))
+                session["focus_lock"]["snapshot_stable"] = True
+                self._record_artifact(session, "graph-1", "feature_graph", status="VALID")
+            elif target == "COMPLETE":
+                self.assertIn("linted atomic output", " ".join(self.tool.allowed_transition(session, target)))
+                self._record_artifact(session, "output-1", "linted_output", status="PUBLISHED_ATOMIC")
+            errors = self.tool.allowed_transition(session, target)
+            self.assertEqual(errors, [], (current, target, errors))
+            self.assertTrue(self.tool.allowed_transition(session, current))
+            if target != self.PHASES[-1]:
+                self.assertTrue(self.tool.allowed_transition(session, self.PHASES[-1]))
+
+    def test_SessionState_exact_event_allowlist_and_unknown_event_rejected(self) -> None:
+        self.assertEqual(set(self.tool.EVENT_KINDS), self.EVENT_KINDS)
+        with self.assertRaises(self.tool.ContractError):
+            self.tool.record_event(minimal_session(), {"kind": "graph-mutated"})
+
+    def test_SessionState_supersession_invalidates_decision_dependents(self) -> None:
+        session = minimal_session()
+        session["current_phase"] = "FINAL_VALIDATION"
+        decision = {
+            "decision_id": "decision-scope-1",
+            "decision_key": "confirmed_scope",
+            "question": "Use all packages?",
+            "original_answer": "yes",
+            "conclusion": ["all"],
+            "focus_field": "confirmed_scope",
+            "affected_phases": ["INVENTORY"],
+        }
+        self.tool.record_event(session, {"kind": "decision-recorded", "decision": decision})
+        session["artifact_registry"]["graph-1"] = {
+            "artifact_id": "graph-1",
+            "artifact_type": "feature_graph",
+            "status": "VALID",
+            "decision_dependencies": ["decision-scope-1"],
+            "task_dependencies": [],
+        }
+        session["task_registry"]["task-1"] = {
+            "task_id": "task-1",
+            "status": "ACCEPTED",
+            "decision_dependencies": ["decision-scope-1"],
+        }
+        self.tool.record_event(
+            session,
+            {
+                "kind": "decision-superseded",
+                "supersedes_decision_id": "decision-scope-1",
+                "decision": {**decision, "decision_id": "decision-scope-2", "conclusion": ["src"]},
+            },
+        )
+        self.assertEqual(session["current_phase"], "INVENTORY")
+        self.assertEqual(session["artifact_registry"]["graph-1"]["status"], "INVALIDATED")
+        self.assertEqual(session["task_registry"]["task-1"]["status"], "STALE")
+        self.assertIn("graph-1", session["invalidations"][-1]["artifact_ids"])
+
+    def test_SessionState_placeholder_merge_invalidates_roles_features_counts_and_draft(self) -> None:
+        session = minimal_session()
+        for artifact_id, artifact_type in (
+            ("roles-1", "role_matrix"),
+            ("features-1", "feature_slices"),
+            ("counts-1", "coverage_counts"),
+            ("draft-1", "draft"),
+        ):
+            session["artifact_registry"][artifact_id] = {
+                "artifact_id": artifact_id,
+                "artifact_type": artifact_type,
+                "status": "VALID",
+                "role_dependencies": ["role-placeholder-1"],
+            }
+        affected = self.tool.invalidate_dependents(
+            session,
+            {
+                "kind": "placeholder-role-merged",
+                "placeholder_role_id": "role-placeholder-1",
+                "resolved_role_id": "role-operator",
+                "affected_phases": ["PRODUCT_MODEL"],
+            },
+        )
+        self.assertEqual(set(affected), {"roles-1", "features-1", "counts-1", "draft-1"})
+        self.assertTrue(all(item["status"] == "INVALIDATED" for item in session["artifact_registry"].values()))
+
+    def test_SessionState_checkpoint_resume_retains_task_and_permission(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session_root, session = self._initialized(root)
+            session["snapshot_id"] = "snapshot-1"
+            self.tool.record_event(
+                session,
+                {
+                    "kind": "task-created",
+                    "task": {"task_id": "task-1", "status": "PLANNED", "snapshot_id": "snapshot-1"},
+                },
+            )
+            for status in ("QUEUED", "RUNNING"):
+                self.tool.record_event(
+                    session,
+                    {"kind": "task-transitioned", "task_id": "task-1", "to": status},
+                )
+            self.tool.record_event(
+                session,
+                {
+                    "kind": "permission-requested",
+                    "permission": {
+                        "permission_id": "permission-1",
+                        "task_id": "task-1",
+                        "action": "read generated source",
+                        "target": "generated/",
+                    },
+                },
+            )
+            self.tool.record_event(
+                session,
+                {
+                    "kind": "permission-resolved",
+                    "permission_id": "permission-1",
+                    "decision_id": "decision-permission-1",
+                    "outcome": "APPROVED",
+                    "granted_scope": "generated/",
+                },
+            )
+            self.tool.save_session(session_root, session)
+            self.tool.append_checkpoint(session_root, session)
+            resumed = self.tool.resume_session(session_root, {"snapshot_id": "snapshot-1"})
+            task = resumed["task_registry"]["task-1"]
+            self.assertEqual(task["status"], "RUNNING")
+            self.assertEqual(task["permissions"]["permission-1"]["outcome"], "APPROVED")
+            self.assertEqual(task["permissions"]["permission-1"]["decision_id"], "decision-permission-1")
+
+    def test_SessionState_corrupt_last_checkpoint_falls_back_but_never_across_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session_root, session = self._initialized(root)
+            session["snapshot_id"] = "snapshot-1"
+            session["artifact_revision"] = 7
+            self.tool.save_session(session_root, session)
+            self.tool.append_checkpoint(session_root, session)
+            with (session_root / "checkpoint.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write('{"truncated":')
+            resumed = self.tool.resume_session(session_root, {"snapshot_id": "snapshot-1"})
+            self.assertEqual(resumed["artifact_revision"], 7)
+
+            other = {**session, "snapshot_id": "snapshot-2", "artifact_revision": 8}
+            self.tool.append_checkpoint(session_root, other)
+            with self.assertRaises(self.tool.SnapshotDriftError):
+                self.tool.resume_session(session_root, {"snapshot_id": "snapshot-1"})
+
+    def test_SessionState_snapshot_mismatch_and_cross_snapshot_events_are_drift(self) -> None:
+        session = minimal_session()
+        with self.assertRaises(self.tool.SnapshotDriftError):
+            self.tool.record_event(
+                session,
+                {
+                    "kind": "artifact-recorded",
+                    "artifact": {
+                        "artifact_id": "artifact-foreign",
+                        "artifact_type": "inventory",
+                        "snapshot_id": "snapshot-foreign",
+                        "status": "VALID",
+                    },
+                },
+            )
+
+    def test_SessionState_cli_session_commands_are_canonical_and_persistent(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session_root = root / "session"
+            request_path = root / "request.json"
+            event_path = root / "event.json"
+            snapshot_path = root / "snapshot.json"
+            cause_path = root / "cause.json"
+            request_path.write_text(
+                json.dumps(bootstrap_request(root, output_language="English", requested_ref=None)),
+                encoding="utf-8",
+            )
+            event_path.write_text(
+                json.dumps(
+                    {
+                        "kind": "decision-recorded",
+                        "decision": {
+                            "decision_id": "decision-output-1",
+                            "decision_key": "output_path",
+                            "question": "Where?",
+                            "original_answer": str(root / "feature-map.md"),
+                            "conclusion": str(root / "feature-map.md"),
+                            "focus_field": "output_path",
+                            "affected_phases": ["INPUT_CONFIRMATION"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            snapshot_path.write_text(json.dumps({"snapshot_id": "snapshot-1"}), encoding="utf-8")
+            cause_path.write_text(json.dumps({"kind": "manual", "affected_phases": []}), encoding="utf-8")
+
+            commands = (
+                ("session-init", "--request", request_path, "--session-root", session_root),
+                ("session-status", "--session-root", session_root),
+                ("session-next", "--session-root", session_root),
+                ("session-record", "--session-root", session_root, "--event", event_path),
+                ("session-checkpoint", "--session-root", session_root),
+                ("session-transition", "--session-root", session_root, "--to", "SNAPSHOT"),
+                ("session-resume", "--session-root", session_root, "--snapshot", snapshot_path),
+                ("session-invalidate", "--session-root", session_root, "--cause", cause_path),
+            )
+            for command in commands:
+                completed = subprocess.run(
+                    [sys.executable, str(TOOL_PATH), *(str(item) for item in command)],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                self.assertEqual(completed.returncode, 0, (command, completed.stdout, completed.stderr))
+                payload = json.loads(completed.stdout)
+                self.assertIsInstance(payload, dict)
+                self.assertEqual(payload["status"], "PASS")
+                self.assertEqual(completed.stdout.count("\n"), 1)
 
 
 class AddressSnapshotInventoryContract(unittest.TestCase):

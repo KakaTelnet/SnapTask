@@ -26,9 +26,33 @@
     "schema_version": {"const": 1},
     "protocol_version": {"const": "1.0"},
     "session_id": {"type": "string", "minLength": 1},
-    "snapshot_id": {"type": "string", "minLength": 1},
+    "snapshot_id": {
+      "anyOf": [
+        {"type": "null"},
+        {"type": "string", "minLength": 1}
+      ]
+    },
     "artifact_revision": {"type": "integer", "minimum": 0},
-    "current_phase": {"type": "string", "minLength": 1},
+    "current_phase": {
+      "type": "string",
+      "enum": [
+        "INPUT_CONFIRMATION",
+        "SNAPSHOT",
+        "GOVERNANCE",
+        "INVENTORY",
+        "INITIAL_RECONNAISSANCE",
+        "PRODUCT_MODEL",
+        "INVESTIGATION_PLANNING",
+        "DOMAIN_INVESTIGATION",
+        "NORMALIZATION",
+        "EVIDENCE_ADJUDICATION",
+        "DEEP_RESEARCH",
+        "OMISSION_AUDIT",
+        "FINAL_VALIDATION",
+        "RENDER",
+        "COMPLETE"
+      ]
+    },
     "focus_lock": {"type": "object"},
     "decisions": {"type": "array", "items": {"type": "object"}},
     "pending_question": {
