@@ -4,13 +4,20 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import hashlib
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 
 SCHEMA_VERSION = 1
@@ -129,6 +136,14 @@ FEATURE_REQUIRED_FIELDS = (
 
 class ContractError(ValueError):
     """Report invalid user input or an artifact contract violation."""
+
+
+class PrerequisiteError(RuntimeError):
+    """Report a required capability or main-Agent access record that is absent."""
+
+
+class SnapshotDriftError(RuntimeError):
+    """Report that inventory no longer matches its bound source snapshot."""
 
 
 class FeatureMapArgumentParser(argparse.ArgumentParser):
@@ -266,6 +281,623 @@ def atomic_write_text(path: Path, text: str) -> None:
             temporary_path.unlink()
         except FileNotFoundError:
             pass
+
+
+DEFAULT_EXCLUSIONS = (
+    ".git",
+    ".cache",
+    ".mypy_cache",
+    ".pytest_cache",
+    "__pycache__",
+    "build",
+    "coverage",
+    "dist",
+    "node_modules",
+    "vendor",
+)
+
+MANIFEST_NAMES = {
+    "cargo.toml",
+    "composer.json",
+    "deno.json",
+    "deno.jsonc",
+    "gemfile",
+    "go.mod",
+    "package.json",
+    "pom.xml",
+    "pyproject.toml",
+    "requirements.txt",
+}
+
+SOURCE_SUFFIXES = {
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cs",
+    ".go",
+    ".java",
+    ".js",
+    ".jsx",
+    ".kt",
+    ".php",
+    ".py",
+    ".rb",
+    ".rs",
+    ".swift",
+    ".ts",
+    ".tsx",
+}
+
+
+def _local_now() -> datetime:
+    return datetime.now().astimezone()
+
+
+def _looks_like_git_url(value: str) -> bool:
+    parsed = urlsplit(value)
+    return bool(parsed.scheme and parsed.netloc) or bool(
+        re.match(r"^[^/@\s]+@[^/:\s]+:.+$", value)
+    )
+
+
+def _credential_bearing_git_url(value: str) -> bool:
+    parsed = urlsplit(value)
+    if parsed.scheme and parsed.netloc:
+        if parsed.password is not None:
+            return True
+        if parsed.scheme.lower() in {"http", "https", "git"} and parsed.username:
+            return True
+        if parsed.query:
+            return True
+        if parsed.username and parsed.scheme.lower() == "ssh" and parsed.username != "git":
+            return True
+        return False
+    match = re.match(r"^([^/@\s]+)@[^/:\s]+:.+$", value)
+    return bool(match and match.group(1) != "git")
+
+
+def redact_git_source(value: str) -> str:
+    """Return a stable repository identity with credentials and URL extras removed."""
+    if not isinstance(value, str) or not value.strip():
+        raise ContractError("project_source must be a non-empty string")
+    source = value.strip()
+    parsed = urlsplit(source)
+    if not (parsed.scheme and parsed.netloc):
+        return source.split("?", 1)[0].split("#", 1)[0]
+    hostname = parsed.hostname or ""
+    if ":" in hostname and not hostname.startswith("["):
+        hostname = f"[{hostname}]"
+    port = f":{parsed.port}" if parsed.port is not None else ""
+    username = ""
+    if parsed.scheme.lower() == "ssh" and parsed.username == "git":
+        username = "git@"
+    redacted = SplitResult(
+        scheme=parsed.scheme.lower(),
+        netloc=f"{username}{hostname}{port}",
+        path=parsed.path,
+        query="",
+        fragment="",
+    )
+    return urlunsplit(redacted)
+
+
+def _absolute_path(value: Any, field: str) -> Path:
+    if not isinstance(value, (str, os.PathLike)) or not str(value).strip():
+        raise PrerequisiteError(f"missing required address: {field}")
+    return Path(value).expanduser().resolve()
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+    except ValueError:
+        return False
+    return True
+
+
+def _choose_generated_output(directory: Path) -> Path:
+    stamp = _local_now().strftime("%Y%m%d-%H%M")
+    base = f"feature-map-{stamp}"
+    candidate = directory / f"{base}.md"
+    sequence = 2
+    while candidate.exists():
+        candidate = directory / f"{base}-{sequence:02d}.md"
+        sequence += 1
+    return candidate
+
+
+def _advance_generated_output(path: Path) -> Path:
+    match = re.fullmatch(
+        r"(feature-map-\d{8}-\d{4})(?:-(\d{2,}))?\.md",
+        path.name,
+        flags=re.IGNORECASE,
+    )
+    if match is None:
+        raise ContractError(f"user-named output file already exists: {path}")
+    base = match.group(1)
+    sequence = int(match.group(2) or "1") + 1
+    candidate = path.with_name(f"{base}-{sequence:02d}.md")
+    while candidate.exists():
+        sequence += 1
+        candidate = path.with_name(f"{base}-{sequence:02d}.md")
+    return candidate
+
+
+def normalize_addresses(request: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize source, analysis, session, output, and evidence addresses separately."""
+    if not isinstance(request, Mapping):
+        raise ContractError("request must be an object")
+    source_kind = request.get("source_kind")
+    if source_kind not in {"local", "git"}:
+        raise PrerequisiteError("source_kind must be 'local' or 'git'")
+
+    project_source_value = request.get("project_source")
+    if not isinstance(project_source_value, str) or not project_source_value.strip():
+        raise PrerequisiteError("missing required address: project_source")
+    if source_kind == "git":
+        if not _looks_like_git_url(project_source_value):
+            raise ContractError("Git project_source must be a repository URL")
+        if _credential_bearing_git_url(project_source_value):
+            raise ContractError("credential-bearing Git URLs are forbidden")
+        project_source = redact_git_source(project_source_value)
+    else:
+        project_path = _absolute_path(project_source_value, "project_source")
+        if not project_path.is_dir():
+            raise PrerequisiteError(f"project_source is not a directory: {project_path}")
+        project_source = str(project_path)
+
+    analysis_root = _absolute_path(request.get("analysis_root"), "analysis_root")
+    session_root = _absolute_path(request.get("session_root"), "session_root")
+    evidence_base = _absolute_path(
+        request.get("evidence_base", request.get("analysis_root")),
+        "evidence_base",
+    )
+    if evidence_base != analysis_root:
+        raise ContractError("evidence_base must equal analysis_root")
+    if analysis_root == session_root or _is_within(analysis_root, session_root) or _is_within(
+        session_root, analysis_root
+    ):
+        raise ContractError("analysis_root and session_root must be disjoint")
+
+    output_target_value = request.get("output_target")
+    output_path_value = request.get("output_path")
+    if output_target_value is None and output_path_value is None:
+        raise PrerequisiteError("missing required address: output_target")
+    target = _absolute_path(
+        output_target_value if output_target_value is not None else output_path_value,
+        "output_target",
+    )
+    user_named = target.suffix.lower() == ".md" and not target.is_dir()
+    if user_named:
+        if not target.parent.is_dir():
+            raise ContractError(f"output parent does not exist: {target.parent}")
+        if target.exists():
+            raise ContractError(f"user-named output file already exists: {target}")
+        output_path = target
+    else:
+        if not target.is_dir():
+            raise ContractError(f"output target is not an existing directory or .md file: {target}")
+        if output_path_value is not None:
+            specified = _absolute_path(output_path_value, "output_path")
+            if specified.parent != target:
+                raise ContractError("output_path must be inside output_target directory")
+            output_path = specified if not specified.exists() else _advance_generated_output(specified)
+        else:
+            output_path = _choose_generated_output(target)
+
+    if output_path == session_root or _is_within(output_path, session_root):
+        raise ContractError("output_path must not be inside session_root")
+    temporary_remote = source_kind == "git" or bool(request.get("temporary_analysis_root"))
+    if temporary_remote and (
+        output_path == analysis_root or _is_within(output_path, analysis_root)
+    ):
+        raise ContractError("output_path must not be inside temporary remote analysis_root")
+
+    return {
+        "project_source": project_source,
+        "analysis_root": str(analysis_root),
+        "session_root": str(session_root),
+        "output_path": str(output_path),
+        "evidence_base": str(evidence_base),
+    }
+
+
+def classify_git_command(
+    argv: Sequence[str],
+) -> Literal["remote-read", "local-read", "forbidden"]:
+    """Classify the narrow Git operations admitted by the acquisition protocol."""
+    if isinstance(argv, (str, bytes)) or not argv:
+        return "forbidden"
+    arguments = [str(item) for item in argv]
+    if Path(arguments[0]).name.lower() not in {"git", "git.exe"} or len(arguments) < 2:
+        return "forbidden"
+    command = arguments[1]
+    if command in {"ls-remote", "clone", "fetch"}:
+        forbidden_options = {"--upload-pack", "--receive-pack", "-u", "--exec"}
+        lowered = [argument.lower() for argument in arguments[2:]]
+        if any(
+            argument in forbidden_options
+            or any(argument.startswith(f"{option}=") for option in forbidden_options)
+            for argument in arguments[2:]
+        ) or any(
+            argument in {"-c", "--config"}
+            or argument.startswith("--config=")
+            or "credential." in argument
+            or "askpass" in argument
+            for argument in lowered
+        ) or any(
+            _looks_like_git_url(argument) and _credential_bearing_git_url(argument)
+            for argument in arguments[2:]
+        ):
+            return "forbidden"
+        return "remote-read"
+    if command in {
+        "status",
+        "rev-parse",
+        "symbolic-ref",
+        "show-ref",
+        "describe",
+        "log",
+        "diff",
+        "ls-files",
+        "cat-file",
+    }:
+        return "local-read"
+    if command == "submodule" and len(arguments) >= 3 and arguments[2] in {"status", "summary"}:
+        return "local-read"
+    if command == "lfs" and len(arguments) >= 3 and arguments[2] in {"env", "version", "ls-files"}:
+        return "local-read"
+    if command == "tag" and len(arguments) >= 3 and arguments[2] == "--points-at":
+        return "local-read"
+    if command in {"checkout", "switch"} and "--detach" in arguments[2:]:
+        return "local-read"
+    return "forbidden"
+
+
+def _excluded(relative_path: Path, exclusions: Sequence[str]) -> bool:
+    parts = relative_path.parts
+    patterns = tuple(DEFAULT_EXCLUSIONS) + tuple(str(item) for item in exclusions)
+    return any(
+        part in DEFAULT_EXCLUSIONS
+        or any(fnmatch.fnmatch(part, pattern) or fnmatch.fnmatch(relative_path.as_posix(), pattern) for pattern in patterns)
+        for part in parts
+    )
+
+
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def scan_manifest(root: Path, exclusions: Sequence[str]) -> dict[str, Any]:
+    """Build a stable ordinary-file manifest without following boundary links."""
+    analysis_root = Path(root).resolve()
+    if not analysis_root.is_dir():
+        raise ContractError(f"analysis root is not a directory: {analysis_root}")
+    entries: list[dict[str, Any]] = []
+    for directory, directory_names, file_names in os.walk(analysis_root, followlinks=False):
+        directory_path = Path(directory)
+        kept_directories: list[str] = []
+        for name in sorted(directory_names):
+            candidate = directory_path / name
+            relative = candidate.relative_to(analysis_root)
+            if _excluded(relative, exclusions) or candidate.is_symlink():
+                continue
+            kept_directories.append(name)
+        directory_names[:] = kept_directories
+        for name in sorted(file_names):
+            path = directory_path / name
+            relative = path.relative_to(analysis_root)
+            if _excluded(relative, exclusions) or fnmatch.fnmatch(name.lower(), "feature-map*.md"):
+                continue
+            if path.is_symlink():
+                try:
+                    target = path.resolve(strict=False)
+                except OSError:
+                    continue
+                if not _is_within(target, analysis_root):
+                    continue
+                continue
+            try:
+                stat = path.stat()
+                if not path.is_file():
+                    continue
+                content_sha256 = _hash_file(path)
+            except OSError:
+                continue
+            entries.append(
+                {
+                    "path": relative.as_posix(),
+                    "type": "file",
+                    "size": stat.st_size,
+                    "mtime_ns": stat.st_mtime_ns,
+                    "content_sha256": content_sha256,
+                }
+            )
+    entries.sort(key=lambda item: item["path"])
+    encoded = json.dumps(entries, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    newest_ns = max((entry["mtime_ns"] for entry in entries), default=None)
+    newest_paths = [entry["path"] for entry in entries if entry["mtime_ns"] == newest_ns]
+    newest_mtime = (
+        datetime.fromtimestamp(newest_ns / 1_000_000_000).astimezone().isoformat()
+        if newest_ns is not None
+        else None
+    )
+    return {
+        "digest": digest,
+        "entries": entries,
+        "file_count": len(entries),
+        "newest_paths": newest_paths,
+        "newest_mtime": newest_mtime,
+        "newest_mtime_ns": newest_ns,
+    }
+
+
+def _git(root: Path, *arguments: str, allow_failure: bool = False) -> str:
+    command = ["git", "-C", str(root), *arguments]
+    if classify_git_command(("git", *arguments)) != "local-read":
+        raise ContractError(f"forbidden local Git command: {' '.join(arguments)}")
+    environment = dict(os.environ)
+    environment["GIT_CONFIG_GLOBAL"] = os.devnull
+    environment["GIT_CONFIG_NOSYSTEM"] = "1"
+    try:
+        completed = subprocess.run(
+            command,
+            check=not allow_failure,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ContractError(f"local Git inspection failed: {' '.join(arguments)}") from exc
+    if completed.returncode and not allow_failure:
+        raise ContractError(f"local Git inspection failed: {' '.join(arguments)}")
+    return completed.stdout.strip() if completed.returncode == 0 else ""
+
+
+def _git_ref_identity(root: Path, requested_ref: Any, commit_id: str) -> dict[str, str]:
+    if requested_ref is not None:
+        if not isinstance(requested_ref, str) or not requested_ref:
+            raise ContractError("requested_ref must be a non-empty string or null")
+        resolved = _git(root, "rev-parse", f"{requested_ref}^{{commit}}")
+        if resolved != commit_id:
+            raise ContractError("requested_ref does not identify the analyzed HEAD")
+        branch_match = _git(root, "show-ref", "--verify", f"refs/heads/{requested_ref}", allow_failure=True)
+        tag_match = _git(root, "show-ref", "--verify", f"refs/tags/{requested_ref}", allow_failure=True)
+        if branch_match:
+            return {"type": "branch", "name": requested_ref}
+        if tag_match:
+            return {"type": "tag", "name": requested_ref}
+        return {"type": "commit", "name": requested_ref}
+    branch = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD", allow_failure=True)
+    if branch:
+        return {"type": "branch", "name": branch}
+    tags = _git(root, "tag", "--points-at", "HEAD", allow_failure=True)
+    if tags:
+        return {"type": "tag", "name": sorted(tags.splitlines())[0]}
+    return {"type": "commit", "name": commit_id}
+
+
+def _declared_submodules(root: Path) -> list[str]:
+    gitmodules = root / ".gitmodules"
+    if not gitmodules.is_file():
+        return []
+    try:
+        text = gitmodules.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return sorted(
+        match.group(1).strip()
+        for match in re.finditer(r"(?m)^\s*path\s*=\s*(.+?)\s*$", text)
+    )
+
+
+def _lfs_required(root: Path) -> bool:
+    for attributes in root.rglob(".gitattributes"):
+        if ".git" in attributes.parts:
+            continue
+        try:
+            if "filter=lfs" in attributes.read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _snapshot_id(identity: Mapping[str, Any]) -> str:
+    encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "snapshot-" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def create_snapshot(request: Mapping[str, Any]) -> dict[str, Any]:
+    addresses = normalize_addresses(request)
+    remote_record = None
+    if request.get("source_kind") == "git":
+        remote_record = _validate_remote_access_check(request)
+    root = Path(addresses["analysis_root"])
+    exclusions = request.get("exclusions", [])
+    if not isinstance(exclusions, list) or not all(isinstance(item, str) for item in exclusions):
+        raise ContractError("exclusions must be an array of strings")
+    manifest = scan_manifest(root, exclusions)
+    is_git = (root / ".git").exists() and bool(
+        _git(root, "rev-parse", "--is-inside-work-tree", allow_failure=True)
+    )
+    common = {
+        "schema_version": SCHEMA_VERSION,
+        "protocol_version": PROTOCOL_VERSION,
+        "project_source": addresses["project_source"],
+        "analysis_root": addresses["analysis_root"],
+        "evidence_base": addresses["evidence_base"],
+        "exclusions": exclusions,
+        "manifest": manifest,
+        "manifest_digest": manifest["digest"],
+    }
+    if is_git:
+        commit_id = _git(root, "rev-parse", "HEAD")
+        if remote_record is not None and remote_record["resolved_commit"] != commit_id.lower():
+            raise ContractError("remote_access_check resolved commit does not match analyzed HEAD")
+        resolved_ref = _git_ref_identity(root, request.get("requested_ref"), commit_id)
+        declared = _declared_submodules(root)
+        available = sorted(
+            path for path in declared if (root / path).is_dir() and (root / path / ".git").exists()
+        )
+        identity = {
+            "kind": "git",
+            "source": addresses["project_source"],
+            "commit_id": commit_id,
+            "resolved_ref": resolved_ref,
+            "dirty": bool(_git(root, "status", "--porcelain=v1", "--untracked-files=all")),
+            "shallow": _git(root, "rev-parse", "--is-shallow-repository") == "true",
+            "manifest_digest": manifest["digest"],
+        }
+        return {
+            **common,
+            **identity,
+            "snapshot_id": _snapshot_id(identity),
+            "requested_ref": request.get("requested_ref"),
+            "uncommitted_files_included": True,
+            "submodules": {
+                "declared": declared,
+                "available": available,
+                "missing": sorted(set(declared) - set(available)),
+            },
+            "lfs": {
+                "required": _lfs_required(root),
+                "available": shutil.which("git-lfs") is not None,
+            },
+            "stable_at_start": True,
+        }
+    identity = {
+        "kind": "non-git",
+        "source": addresses["project_source"],
+        "manifest_digest": manifest["digest"],
+    }
+    return {
+        **common,
+        **identity,
+        "snapshot_id": _snapshot_id(identity),
+        "newest_paths": manifest["newest_paths"],
+        "newest_mtime": manifest["newest_mtime"],
+        "stable_at_start": True,
+    }
+
+
+def build_inventory(root: Path, snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    if not snapshot.get("snapshot_id") or not snapshot.get("analysis_root"):
+        raise PrerequisiteError("inventory requires an established snapshot")
+    analysis_root = Path(root).resolve()
+    if str(analysis_root) != snapshot.get("analysis_root"):
+        raise ContractError("inventory analysis_root does not match snapshot")
+    exclusions = snapshot.get("exclusions", [])
+    if not isinstance(exclusions, list):
+        raise ContractError("snapshot exclusions are invalid")
+    manifest = scan_manifest(analysis_root, exclusions)
+    if manifest["digest"] != snapshot.get("manifest_digest"):
+        raise SnapshotDriftError("analysis root changed after snapshot establishment")
+    paths = [entry["path"] for entry in manifest["entries"]]
+    manifests = sorted(
+        path
+        for path in paths
+        if Path(path).name.lower() in MANIFEST_NAMES
+        or Path(path).name.lower().endswith((".lock", "lock.json", "lock.yaml", "lock.yml"))
+    )
+    source_files = sorted(path for path in paths if Path(path).suffix.lower() in SOURCE_SUFFIXES)
+    product_documents = sorted(
+        path
+        for path in paths
+        if Path(path).suffix.lower() in {".md", ".rst"}
+        or Path(path).name.lower().startswith(("readme", "changelog"))
+    )
+    tests = sorted(
+        path
+        for path in paths
+        if any(part.lower() in {"test", "tests", "spec", "specs"} for part in Path(path).parts)
+        or Path(path).name.lower().startswith(("test_", "spec_"))
+    )
+    configurations = sorted(
+        path
+        for path in paths
+        if Path(path).suffix.lower() in {".json", ".toml", ".yaml", ".yml", ".ini", ".cfg"}
+        and path not in manifests
+    )
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "protocol_version": PROTOCOL_VERSION,
+        "snapshot_id": snapshot.get("snapshot_id"),
+        "manifest_digest": manifest["digest"],
+        "file_count": manifest["file_count"],
+        "files": paths,
+        "manifests": manifests,
+        "source_files": source_files,
+        "product_documents": product_documents,
+        "tests": tests,
+        "configuration_files": configurations,
+        "excluded_patterns": list(DEFAULT_EXCLUSIONS) + list(exclusions),
+    }
+
+
+def _validate_remote_access_check(request: Mapping[str, Any]) -> dict[str, Any]:
+    record = request.get("remote_access_check")
+    if not isinstance(record, Mapping):
+        raise PrerequisiteError("Git URL input requires a main-Agent remote_access_check record")
+    argv = record.get("argv")
+    if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
+        raise ContractError("remote_access_check.argv must be an array of strings")
+    if classify_git_command(argv) != "remote-read":
+        raise ContractError("remote_access_check command is not an allowed remote read")
+    sanitized_argv: list[str] = []
+    for argument in argv:
+        if _looks_like_git_url(argument):
+            if _credential_bearing_git_url(argument):
+                raise ContractError("remote_access_check contains a credential-bearing URL")
+            sanitized_argv.append(redact_git_source(argument))
+        else:
+            sanitized_argv.append(argument)
+    exit_code = record.get("exit_code")
+    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
+        raise ContractError("remote_access_check.exit_code must be an integer")
+    if exit_code != 0:
+        raise PrerequisiteError("recorded remote repository access failed")
+    commit = record.get("resolved_commit")
+    if not isinstance(commit, str) or re.fullmatch(r"[0-9a-fA-F]{40,64}", commit) is None:
+        raise ContractError("remote_access_check.resolved_commit is invalid")
+    return {"argv": sanitized_argv, "exit_code": exit_code, "resolved_commit": commit.lower()}
+
+
+def doctor_request(request: Mapping[str, Any]) -> dict[str, Any]:
+    addresses = normalize_addresses(request)
+    analysis_root = Path(addresses["analysis_root"])
+    output_parent = Path(addresses["output_path"]).parent
+    if not analysis_root.is_dir() or not os.access(analysis_root, os.R_OK):
+        raise PrerequisiteError("analysis_root is not readable")
+    if not Path(addresses["session_root"]).is_dir():
+        raise PrerequisiteError("session_root is not accessible")
+    if not output_parent.is_dir() or not os.access(output_parent, os.W_OK):
+        raise PrerequisiteError("output parent is not writable")
+    capabilities = request.get("capabilities")
+    if not isinstance(capabilities, Mapping):
+        raise PrerequisiteError("capability evidence is missing")
+    multi_agent = capabilities.get("multi_agent")
+    if not isinstance(multi_agent, Mapping) or "available" not in multi_agent or "evidence" not in multi_agent:
+        raise PrerequisiteError("multi_agent capability evidence is missing")
+    remote_record = None
+    if request.get("source_kind") == "git":
+        if shutil.which("git") is None:
+            raise PrerequisiteError("Git is not available")
+        remote_record = _validate_remote_access_check(request)
+    return {
+        "python": {
+            "available": sys.version_info >= (3, 10),
+            "version": ".".join(str(part) for part in sys.version_info[:3]),
+        },
+        "addresses": addresses,
+        "capabilities": dict(capabilities),
+        "remote_access_check": remote_record,
+    }
 
 
 def _missing_field_errors(payload: Mapping[str, Any], required: Sequence[str]) -> list[str]:
@@ -614,6 +1246,46 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps({"command": "self-test", "status": "PASS"}, sort_keys=True))
             return SUCCESS
         _preflight_json_arguments(args)
+        if args.command == "doctor":
+            result = doctor_request(load_json(args.request))
+            print(
+                json.dumps(
+                    {"command": "doctor", "status": "PASS", "result": result},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            return SUCCESS
+        if args.command == "snapshot":
+            snapshot_payload = create_snapshot(load_json(args.request))
+            atomic_write_json(args.output, snapshot_payload)
+            print(
+                json.dumps(
+                    {
+                        "command": "snapshot",
+                        "output": str(args.output.resolve()),
+                        "snapshot_id": snapshot_payload["snapshot_id"],
+                        "status": "PASS",
+                    },
+                    sort_keys=True,
+                )
+            )
+            return SUCCESS
+        if args.command == "inventory":
+            inventory_payload = build_inventory(args.analysis_root, load_json(args.snapshot))
+            atomic_write_json(args.output, inventory_payload)
+            print(
+                json.dumps(
+                    {
+                        "command": "inventory",
+                        "output": str(args.output.resolve()),
+                        "snapshot_id": inventory_payload["snapshot_id"],
+                        "status": "PASS",
+                    },
+                    sort_keys=True,
+                )
+            )
+            return SUCCESS
         print(
             json.dumps(
                 {"command": args.command, "status": "BLOCKED_PREREQUISITE"},
@@ -625,6 +1297,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return BLOCKED_PREREQUISITE
+    except PrerequisiteError as exc:
+        command = getattr(locals().get("args"), "command", "unknown")
+        print(
+            json.dumps(
+                {"command": command, "status": "BLOCKED_PREREQUISITE"},
+                sort_keys=True,
+            )
+        )
+        print(f"blocked prerequisite: {exc}", file=sys.stderr)
+        return BLOCKED_PREREQUISITE
+    except SnapshotDriftError as exc:
+        command = getattr(locals().get("args"), "command", "unknown")
+        print(
+            json.dumps(
+                {"command": command, "status": "SNAPSHOT_DRIFT"},
+                sort_keys=True,
+            )
+        )
+        print(f"snapshot drift: {exc}", file=sys.stderr)
+        return SNAPSHOT_DRIFT
     except ContractError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return INVALID_INPUT

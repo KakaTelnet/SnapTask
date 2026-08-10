@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -47,6 +49,36 @@ def load_tool():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    environment = dict(os.environ)
+    environment.update(
+        {
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Feature Map Contract",
+            "GIT_AUTHOR_EMAIL": "feature-map@example.invalid",
+            "GIT_COMMITTER_NAME": "Feature Map Contract",
+            "GIT_COMMITTER_EMAIL": "feature-map@example.invalid",
+        }
+    )
+    return subprocess.run(
+        ["git", "-C", str(root), *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=environment,
+    )
+
+
+def create_git_repository(root: Path) -> str:
+    root.mkdir()
+    run_git(root, "init", "--initial-branch=main")
+    (root / "app.py").write_text("print('stable')\n", encoding="utf-8")
+    run_git(root, "add", "app.py")
+    run_git(root, "commit", "-m", "initial")
+    return run_git(root, "rev-parse", "HEAD").stdout.strip()
 
 
 def minimal_session() -> dict[str, object]:
@@ -532,6 +564,442 @@ class CliSchemaContract(unittest.TestCase):
         for label, payload in invalid_cases.items():
             with self.subTest(label=label):
                 self.assertTrue(tool.validate_graph(payload, session), label)
+
+
+class AddressSnapshotInventoryContract(unittest.TestCase):
+    maxDiff = None
+
+    def local_request(
+        self,
+        project: Path,
+        session: Path,
+        output_target: Path,
+    ) -> dict[str, object]:
+        return {
+            "source_kind": "local",
+            "project_source": str(project),
+            "requested_ref": None,
+            "analysis_root": str(project),
+            "session_root": str(session),
+            "output_target": str(output_target),
+            "evidence_base": str(project),
+            "capabilities": {
+                "multi_agent": {"available": True, "evidence": "test inventory"},
+                "live_eval": {"available": False, "evidence": "not requested"},
+            },
+            "remote_access_check": None,
+        }
+
+    def test_AddressSnapshotInventory_local_addresses_keep_five_fields_and_local_time(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            project.mkdir()
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            local_now = datetime(2026, 8, 10, 12, 34).astimezone()
+            with mock.patch.object(tool, "_local_now", return_value=local_now, create=True):
+                normalized = tool.normalize_addresses(
+                    self.local_request(project, session, output)
+                )
+            self.assertEqual(
+                {field: normalized[field] for field in (
+                    "project_source",
+                    "analysis_root",
+                    "session_root",
+                    "output_path",
+                    "evidence_base",
+                )},
+                {
+                    "project_source": str(project.resolve()),
+                    "analysis_root": str(project.resolve()),
+                    "session_root": str(session.resolve()),
+                    "output_path": str((output / "feature-map-20260810-1234.md").resolve()),
+                    "evidence_base": str(project.resolve()),
+                },
+            )
+
+    def test_AddressSnapshotInventory_generated_collisions_and_named_file_rules(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            project.mkdir()
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            local_now = datetime(2026, 8, 10, 12, 0).astimezone()
+            (output / "feature-map-20260810-1200.md").write_text("old\n", encoding="utf-8")
+            (output / "feature-map-20260810-1200-02.md").write_text("old\n", encoding="utf-8")
+            with mock.patch.object(tool, "_local_now", return_value=local_now, create=True):
+                normalized = tool.normalize_addresses(
+                    self.local_request(project, session, output)
+                )
+            self.assertEqual(Path(normalized["output_path"]).name, "feature-map-20260810-1200-03.md")
+
+            pre_normalized = {
+                **self.local_request(project, session, output),
+                "output_path": str(output / "feature-map-20260810-1200.md"),
+            }
+            self.assertEqual(
+                Path(tool.normalize_addresses(pre_normalized)["output_path"]).name,
+                "feature-map-20260810-1200-03.md",
+            )
+
+            named = output / "chosen.md"
+            request = self.local_request(project, session, named)
+            self.assertEqual(Path(tool.normalize_addresses(request)["output_path"]), named.resolve())
+            named.write_text("keep\n", encoding="utf-8")
+            with self.assertRaisesRegex(tool.ContractError, "already exists"):
+                tool.normalize_addresses(request)
+
+    def test_AddressSnapshotInventory_rejects_overlap_and_invalid_output_target(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            project.mkdir()
+            session = root / "session"
+            session.mkdir()
+            for target in (session, session / "map.md"):
+                with self.subTest(target=target):
+                    with self.assertRaisesRegex(tool.ContractError, "session_root"):
+                        tool.normalize_addresses(self.local_request(project, session, target))
+
+            remote_root = root / "remote-clone"
+            remote_root.mkdir()
+            git_request = {
+                **self.local_request(remote_root, session, remote_root),
+                "source_kind": "git",
+                "project_source": "https://example.invalid/org/repo.git",
+                "temporary_analysis_root": True,
+            }
+            with self.assertRaisesRegex(tool.ContractError, "temporary remote analysis_root"):
+                tool.normalize_addresses(git_request)
+
+            missing_parent = root / "missing" / "named.md"
+            with self.assertRaisesRegex(tool.ContractError, "output parent"):
+                tool.normalize_addresses(self.local_request(project, session, missing_parent))
+
+    def test_AddressSnapshotInventory_git_redaction_and_credential_rejection(self) -> None:
+        tool = load_tool()
+        self.assertEqual(
+            tool.redact_git_source("https://user:secret@example.invalid/org/repo.git?token=x#frag"),
+            "https://example.invalid/org/repo.git",
+        )
+        self.assertEqual(
+            tool.redact_git_source("ssh://git@example.invalid/org/repo.git#main"),
+            "ssh://git@example.invalid/org/repo.git",
+        )
+        self.assertEqual(
+            tool.redact_git_source("git@example.invalid:org/repo.git"),
+            "git@example.invalid:org/repo.git",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            clone = root / "clone"
+            clone.mkdir()
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            request = {
+                **self.local_request(clone, session, output),
+                "source_kind": "git",
+                "project_source": "https://user:secret@example.invalid/org/repo.git",
+                "temporary_analysis_root": True,
+            }
+            with self.assertRaisesRegex(tool.ContractError, "credential"):
+                tool.normalize_addresses(request)
+
+    def test_AddressSnapshotInventory_git_command_allowlist(self) -> None:
+        tool = load_tool()
+        cases = {
+            ("git", "ls-remote", "https://example.invalid/repo.git"): "remote-read",
+            ("git", "clone", "--no-checkout", "https://example.invalid/repo.git"): "remote-read",
+            ("git", "clone", "-c", "credential.helper=!print-secret", "https://example.invalid/repo.git"): "forbidden",
+            ("git", "clone", "https://user:secret@example.invalid/repo.git"): "forbidden",
+            ("git", "fetch", "origin", "main"): "remote-read",
+            ("git", "status", "--porcelain=v1"): "local-read",
+            ("git", "rev-parse", "HEAD"): "local-read",
+            ("git", "checkout", "--detach", "abc123"): "local-read",
+            ("git", "push", "origin", "main"): "forbidden",
+            ("git", "branch", "-D", "main"): "forbidden",
+            ("git", "tag", "-d", "v1"): "forbidden",
+            ("git", "config", "--get", "credential.helper"): "forbidden",
+            ("git", "credential", "fill"): "forbidden",
+            ("sh", "-c", "git status"): "forbidden",
+        }
+        for argv, expected in cases.items():
+            with self.subTest(argv=argv):
+                self.assertEqual(tool.classify_git_command(argv), expected)
+
+    def test_AddressSnapshotInventory_manifest_tracks_ties_hashes_drift_and_exclusions(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "src").mkdir()
+            first = root / "src" / "a.py"
+            second = root / "src" / "b.py"
+            first.write_text("a = 1\n", encoding="utf-8")
+            second.write_text("b = 2\n", encoding="utf-8")
+            old_map = root / "feature-map-20260810-1200.md"
+            old_map.write_text("ignore me\n", encoding="utf-8")
+            exact_ns = 1_786_352_400_123_456_700
+            os.utime(first, ns=(exact_ns, exact_ns))
+            os.utime(second, ns=(exact_ns, exact_ns))
+            os.utime(old_map, ns=(exact_ns + 100, exact_ns + 100))
+            before = tool.scan_manifest(root, [])
+            self.assertEqual(before["newest_paths"], ["src/a.py", "src/b.py"])
+            self.assertEqual({entry["path"] for entry in before["entries"]}, {"src/a.py", "src/b.py"})
+            self.assertTrue(all(len(entry["content_sha256"]) == 64 for entry in before["entries"]))
+            self.assertRegex(before["newest_mtime"], r"^20\d\d-.*[+-]\d\d:\d\d$")
+            self.assertEqual(len(before["digest"]), 64)
+
+            first.write_text("a = 10\n", encoding="utf-8")
+            os.utime(first, ns=(exact_ns, exact_ns))
+            after = tool.scan_manifest(root, [])
+            self.assertNotEqual(before["digest"], after["digest"])
+
+    def test_AddressSnapshotInventory_escaped_links_never_enter_manifest(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            parent = Path(temp_dir)
+            root = parent / "project"
+            root.mkdir()
+            outside = parent / "secret.txt"
+            outside.write_text("secret\n", encoding="utf-8")
+            link = root / "escape.txt"
+            try:
+                link.symlink_to(outside)
+            except OSError:
+                link.write_text("placeholder\n", encoding="utf-8")
+                real_resolve = tool.Path.resolve
+                real_is_symlink = tool.Path.is_symlink
+
+                def deterministic_resolve(path: Path, *args: object, **kwargs: object) -> Path:
+                    if path == link:
+                        return outside.resolve()
+                    return real_resolve(path, *args, **kwargs)
+
+                def deterministic_is_symlink(path: Path) -> bool:
+                    if path == link:
+                        return True
+                    return real_is_symlink(path)
+
+                with mock.patch.object(tool.Path, "resolve", deterministic_resolve), mock.patch.object(
+                    tool.Path, "is_symlink", deterministic_is_symlink
+                ):
+                    manifest = tool.scan_manifest(root, [])
+            else:
+                manifest = tool.scan_manifest(root, [])
+            self.assertNotIn("escape.txt", {entry["path"] for entry in manifest["entries"]})
+
+    def test_AddressSnapshotInventory_git_clean_dirty_branch_tag_and_detached_commit(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            repository = root / "repo"
+            commit = create_git_repository(repository)
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            request = self.local_request(repository, session, output)
+            snapshot = tool.create_snapshot(request)
+            self.assertEqual(snapshot["kind"], "git")
+            self.assertEqual(snapshot["commit_id"], commit)
+            self.assertEqual(snapshot["resolved_ref"], {"type": "branch", "name": "main"})
+            self.assertFalse(snapshot["dirty"])
+            self.assertTrue(snapshot["uncommitted_files_included"])
+
+            run_git(repository, "tag", "v1")
+            run_git(repository, "checkout", "--detach", "v1")
+            tagged = tool.create_snapshot({**request, "requested_ref": "v1"})
+            self.assertEqual(tagged["resolved_ref"], {"type": "tag", "name": "v1"})
+            (repository / "app.py").write_text("print('dirty')\n", encoding="utf-8")
+            dirty = tool.create_snapshot({**request, "requested_ref": commit})
+            self.assertEqual(dirty["resolved_ref"], {"type": "commit", "name": commit})
+            self.assertTrue(dirty["dirty"])
+
+    def test_AddressSnapshotInventory_git_shallow_submodule_and_lfs_availability(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            origin = root / "origin"
+            create_git_repository(origin)
+            (origin / "app.py").write_text("print('second')\n", encoding="utf-8")
+            run_git(origin, "add", "app.py")
+            run_git(origin, "commit", "-m", "second")
+            clone = root / "shallow"
+            subprocess.run(
+                ["git", "clone", "--depth", "1", origin.as_uri(), str(clone)],
+                check=True,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+            )
+            (clone / ".gitmodules").write_text(
+                '[submodule "missing"]\n\tpath = vendor/missing\n\turl = ../missing.git\n',
+                encoding="utf-8",
+            )
+            (clone / ".gitattributes").write_text("assets/*.bin filter=lfs diff=lfs merge=lfs -text\n", encoding="utf-8")
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            snapshot = tool.create_snapshot(self.local_request(clone, session, output))
+            self.assertTrue(snapshot["shallow"])
+            self.assertEqual(snapshot["submodules"]["declared"], ["vendor/missing"])
+            self.assertEqual(snapshot["submodules"]["available"], [])
+            self.assertTrue(snapshot["lfs"]["required"])
+            self.assertIsInstance(snapshot["lfs"]["available"], bool)
+
+    def test_AddressSnapshotInventory_non_git_snapshot_records_manifest_and_drift(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            project.mkdir()
+            (project / "a.txt").write_text("one\n", encoding="utf-8")
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            request = self.local_request(project, session, output)
+            snapshot = tool.create_snapshot(request)
+            self.assertEqual(snapshot["kind"], "non-git")
+            self.assertEqual(snapshot["newest_paths"], ["a.txt"])
+            self.assertEqual(snapshot["manifest_digest"], snapshot["manifest"]["digest"])
+            (project / "a.txt").write_text("two\n", encoding="utf-8")
+            changed = tool.create_snapshot(request)
+            self.assertNotEqual(snapshot["snapshot_id"], changed["snapshot_id"])
+
+    def test_AddressSnapshotInventory_git_url_requires_main_agent_access_record(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            clone = root / "clone"
+            create_git_repository(clone)
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            request = {
+                **self.local_request(clone, session, output),
+                "source_kind": "git",
+                "project_source": "https://example.invalid/private/repo.git",
+                "temporary_analysis_root": True,
+            }
+            with self.assertRaises(tool.PrerequisiteError):
+                tool.doctor_request(request)
+            with self.assertRaises(tool.PrerequisiteError):
+                tool.create_snapshot(request)
+
+            commit = run_git(clone, "rev-parse", "HEAD").stdout.strip()
+            checked = {
+                **request,
+                "remote_access_check": {
+                    "argv": ["git", "ls-remote", "https://example.invalid/private/repo.git", "HEAD"],
+                    "exit_code": 0,
+                    "resolved_commit": commit,
+                },
+            }
+            with mock.patch.object(tool.subprocess, "run", side_effect=AssertionError("network forbidden")):
+                result = tool.doctor_request(checked)
+            self.assertEqual(result["remote_access_check"]["resolved_commit"], commit)
+            self.assertNotIn("secret", json.dumps(result))
+            snapshot = tool.create_snapshot(checked)
+            self.assertEqual(snapshot["commit_id"], commit)
+
+            mismatched = {
+                **checked,
+                "remote_access_check": {
+                    **checked["remote_access_check"],
+                    "resolved_commit": "0" * 40,
+                },
+            }
+            with self.assertRaisesRegex(tool.ContractError, "resolved commit"):
+                tool.create_snapshot(mismatched)
+
+    def test_AddressSnapshotInventory_inventory_is_snapshot_bound_and_structural(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            (project / "src").mkdir(parents=True)
+            (project / "src" / "app.py").write_text("def main(): pass\n", encoding="utf-8")
+            (project / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
+            (project / "README.md").write_text("# Demo\n", encoding="utf-8")
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            snapshot = tool.create_snapshot(self.local_request(project, session, output))
+            inventory = tool.build_inventory(project, snapshot)
+            self.assertEqual(inventory["snapshot_id"], snapshot["snapshot_id"])
+            self.assertEqual(inventory["manifest_digest"], snapshot["manifest_digest"])
+            self.assertIn("pyproject.toml", inventory["manifests"])
+            self.assertIn("README.md", inventory["product_documents"])
+            self.assertIn("src/app.py", inventory["source_files"])
+            self.assertEqual(inventory["file_count"], 3)
+
+    def test_AddressSnapshotInventory_doctor_snapshot_inventory_cli_write_atomic_json(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            project.mkdir()
+            (project / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            request_payload = self.local_request(project, session, output)
+            request = root / "request.json"
+            request.write_text(json.dumps(request_payload), encoding="utf-8")
+            snapshot_path = root / "snapshot.json"
+            inventory_path = root / "inventory.json"
+
+            doctor = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "doctor", "--request", str(request)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            snapshot = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "snapshot", "--request", str(request), "--output", str(snapshot_path)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            inventory = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "inventory", "--analysis-root", str(project), "--snapshot", str(snapshot_path), "--output", str(inventory_path)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual([doctor.returncode, snapshot.returncode, inventory.returncode], [0, 0, 0])
+            self.assertEqual(json.loads(doctor.stdout)["status"], "PASS")
+            self.assertEqual(json.loads(snapshot.stdout)["status"], "PASS")
+            self.assertEqual(json.loads(inventory.stdout)["status"], "PASS")
+            self.assertTrue(snapshot_path.is_file())
+            self.assertTrue(inventory_path.is_file())
+            self.assertEqual(list(root.glob(".*.tmp")), [])
+
+            (project / "app.py").write_text("print('drift')\n", encoding="utf-8")
+            drift = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "inventory", "--analysis-root", str(project), "--snapshot", str(snapshot_path), "--output", str(root / "drift.json")],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(drift.returncode, 4)
+            self.assertEqual(json.loads(drift.stdout)["status"], "SNAPSHOT_DRIFT")
+            self.assertFalse((root / "drift.json").exists())
 
 
 if __name__ == "__main__":
