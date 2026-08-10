@@ -506,6 +506,8 @@ def normalize_addresses(request: Mapping[str, Any]) -> dict[str, Any]:
     if source_kind == "git":
         if request.get("temporary_analysis_root") is not True or not (analysis_root / ".git").exists():
             raise ContractError("Git analysis_root must be a validated isolated Git worktree")
+        if not _is_managed_clone(analysis_root):
+            raise ContractError("Git analysis_root is outside the managed temporary clone root")
         if not _git(
             analysis_root, "rev-parse", "--is-inside-work-tree", allow_failure=True
         ):
@@ -530,7 +532,7 @@ def classify_git_command(
     if isinstance(argv, (str, bytes)) or not argv:
         return "forbidden"
     arguments = [str(item) for item in argv]
-    if Path(arguments[0]).name.lower() not in {"git", "git.exe"} or len(arguments) < 2:
+    if not _is_git_executable(arguments[0]) or len(arguments) < 2:
         return "forbidden"
     command = arguments[1]
     if command in {"ls-remote", "clone"}:
@@ -553,7 +555,7 @@ def classify_git_command(
             return "forbidden"
         if command == "ls-remote" and len(arguments) not in {3, 4}:
             return "forbidden"
-        if command == "clone" and not (3 <= len(arguments) <= 6):
+        if command == "clone" and _clone_operands(arguments) is None:
             return "forbidden"
         return "remote-read"
     if command == "status" and all(
@@ -573,11 +575,49 @@ def classify_git_command(
         return "local-read"
     if command == "submodule" and len(arguments) >= 3 and arguments[2] in {"status", "summary"}:
         return "local-read"
+    if command == "ls-files" and arguments[2:] in (["--stage"], ["-z"]):
+        return "local-read"
+    if command == "check-attr" and arguments[2:] == ["-z", "filter", "--stdin"]:
+        return "local-read"
     if command == "lfs" and len(arguments) >= 3 and arguments[2] in {"env", "version", "ls-files"}:
         return "local-read"
     if command == "tag" and len(arguments) >= 3 and arguments[2] == "--points-at":
         return "local-read"
     return "forbidden"
+
+
+def _is_git_executable(value: str) -> bool:
+    if value.lower() in {"git", "git.exe"}:
+        return True
+    discovered = shutil.which("git")
+    if discovered is None:
+        return False
+    try:
+        return Path(value).resolve() == Path(discovered).resolve()
+    except OSError:
+        return False
+
+
+def _clone_operands(arguments: Sequence[str]) -> tuple[str, str] | None:
+    operands: list[str] = []
+    index = 2
+    flag_options = {"--no-checkout", "--single-branch", "--no-tags"}
+    value_options = {"--depth", "--branch"}
+    while index < len(arguments):
+        item = arguments[index]
+        if item in flag_options or item.startswith(("--depth=", "--branch=")):
+            index += 1
+            continue
+        if item in value_options:
+            if index + 1 >= len(arguments) or arguments[index + 1].startswith("-"):
+                return None
+            index += 2
+            continue
+        if item.startswith("-"):
+            return None
+        operands.append(item)
+        index += 1
+    return (operands[0], operands[1]) if len(operands) == 2 else None
 
 
 def _read_git_origin(root: Path) -> str | None:
@@ -599,18 +639,38 @@ def _read_git_origin(root: Path) -> str | None:
 def validate_git_command_context(
     argv: Sequence[str], root: Path, *, temporary_clone: bool
 ) -> Literal["remote-read", "local-read", "forbidden"]:
+    arguments = [str(item) for item in argv]
+    if not arguments or not _is_git_executable(arguments[0]):
+        return "forbidden"
     if (
         not temporary_clone
         or not (Path(root) / ".git").exists()
         or _read_git_origin(Path(root)) is None
+        or not _is_managed_clone(Path(root))
     ):
         return "forbidden"
-    arguments = [str(item) for item in argv]
+    if len(arguments) >= 2 and arguments[1] == "clone":
+        operands = _clone_operands(arguments)
+        if operands is None:
+            return "forbidden"
+        source, destination = operands
+        if Path(destination).resolve() != Path(root).resolve():
+            return "forbidden"
+        origin = _read_git_origin(Path(root))
+        return "remote-read" if origin and redact_git_source(source) == redact_git_source(origin) else "forbidden"
     if len(arguments) >= 2 and arguments[1] == "fetch":
         return "remote-read" if len(arguments) in {3, 4} and arguments[2] == "origin" else "forbidden"
     if len(arguments) == 4 and arguments[1:3] == ["checkout", "--detach"]:
         return "local-read" if re.fullmatch(r"[0-9a-fA-F]{40,64}", arguments[3]) else "forbidden"
     return classify_git_command(arguments)
+
+
+def _is_managed_clone(root: Path) -> bool:
+    try:
+        relative = root.resolve().relative_to(Path(tempfile.gettempdir()).resolve())
+    except (OSError, ValueError):
+        return False
+    return any(part.startswith("feature-map-remote-") for part in relative.parts)
 
 
 def _excluded(relative_path: Path, exclusions: Sequence[str]) -> bool:
@@ -769,9 +829,28 @@ def _lfs_required(root: Path) -> bool:
 
 def _submodule_state(root: Path) -> list[dict[str, Any]]:
     states: list[dict[str, Any]] = []
-    for path in _declared_submodules(root):
-        target = _git(root, "rev-parse", f"HEAD:{path}", allow_failure=True)
-        actual = _git(root / path, "rev-parse", "HEAD", allow_failure=True) if (root / path / ".git").exists() else ""
+    root_resolved = root.resolve()
+    stage_lines = _git(root, "ls-files", "--stage", allow_failure=True).splitlines()
+    gitlinks: list[tuple[str, str]] = []
+    for line in stage_lines:
+        match = re.fullmatch(r"160000 ([0-9a-fA-F]{40,64}) 0\t(.+)", line)
+        if match:
+            gitlinks.append((match.group(2), match.group(1).lower()))
+    for path, target in sorted(gitlinks):
+        relative = Path(path)
+        candidate = root / relative
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(root_resolved)
+        except (OSError, ValueError):
+            raise ContractError(f"submodule path escapes analysis_root: {path}")
+        if relative.is_absolute() or ".." in relative.parts or candidate.is_symlink():
+            raise ContractError(f"submodule path is unsafe: {path}")
+        actual = (
+            _git(candidate, "rev-parse", "HEAD", allow_failure=True)
+            if (candidate / ".git").exists()
+            else ""
+        )
         states.append(
             {
                 "path": path,
@@ -785,35 +864,56 @@ def _submodule_state(root: Path) -> list[dict[str, Any]]:
 
 
 def _lfs_state(root: Path) -> dict[str, Any]:
-    required = _lfs_required(root)
+    tracked = [path for path in _git(root, "ls-files", "-z").split("\0") if path]
+    lfs_paths: list[str] = []
+    if tracked:
+        command = ["git", "-C", str(root), "check-attr", "-z", "filter", "--stdin"]
+        environment = dict(os.environ)
+        environment["GIT_CONFIG_GLOBAL"] = os.devnull
+        environment["GIT_CONFIG_NOSYSTEM"] = "1"
+        try:
+            completed = subprocess.run(
+                command,
+                input="\0".join(tracked) + "\0",
+                check=True,
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise ContractError("Git attribute inspection failed") from exc
+        fields = completed.stdout.split("\0")
+        for index in range(0, len(fields) - 2, 3):
+            path, attribute, value = fields[index : index + 3]
+            if attribute == "filter" and value == "lfs":
+                lfs_paths.append(path)
+    required = bool(lfs_paths)
     pointers: list[str] = []
     hydrated: list[str] = []
-    patterns: list[str] = []
-    if required:
-        for attributes in root.rglob(".gitattributes"):
-            try:
-                for line in attributes.read_text(encoding="utf-8", errors="replace").splitlines():
-                    if "filter=lfs" in line and line.strip() and not line.lstrip().startswith("#"):
-                        patterns.append(line.split()[0])
-            except OSError:
-                continue
-        for path in root.rglob("*"):
-            if not path.is_file() or ".git" in path.parts or path.name == ".gitattributes":
-                continue
+    missing: list[str] = []
+    files: list[dict[str, str]] = []
+    for relative in sorted(lfs_paths):
+        path = root / relative
+        if not path.is_file():
+            state = "missing"
+            missing.append(relative)
+        else:
             try:
                 prefix = path.read_bytes()[:256]
             except OSError:
-                continue
-            relative = path.relative_to(root).as_posix()
-            if not any(fnmatch.fnmatch(relative, pattern) for pattern in patterns):
-                continue
-            if prefix.startswith(b"version https://git-lfs.github.com/spec/v1"):
-                pointers.append(relative)
+                state = "missing"
+                missing.append(relative)
             else:
-                hydrated.append(relative)
+                if prefix.startswith(b"version https://git-lfs.github.com/spec/v1"):
+                    state = "pointer"
+                    pointers.append(relative)
+                else:
+                    state = "hydrated"
+                    hydrated.append(relative)
+        files.append({"path": relative, "state": state})
     if not required:
         content_state = "not-required"
-    elif pointers:
+    elif pointers or missing:
         content_state = "missing-or-pointer"
     elif hydrated:
         content_state = "hydrated"
@@ -824,6 +924,8 @@ def _lfs_state(root: Path) -> dict[str, Any]:
         "tool_available": shutil.which("git-lfs") is not None,
         "pointer_files": sorted(pointers),
         "hydrated_files": sorted(hydrated),
+        "missing_files": sorted(missing),
+        "files": files,
         "content_state": content_state,
     }
 
@@ -988,7 +1090,14 @@ def _validate_remote_access_check(request: Mapping[str, Any]) -> dict[str, Any]:
     argv = record.get("argv")
     if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
         raise ContractError("remote_access_check.argv must be an array of strings")
-    if classify_git_command(argv) != "remote-read":
+    classification = classify_git_command(argv)
+    if argv[1:2] in (["clone"], ["fetch"]):
+        classification = validate_git_command_context(
+            argv,
+            Path(str(request.get("analysis_root", ""))),
+            temporary_clone=request.get("temporary_analysis_root") is True,
+        )
+    if classification != "remote-read":
         raise ContractError("remote_access_check command is not an allowed remote read")
     sanitized_argv: list[str] = []
     for argument in argv:

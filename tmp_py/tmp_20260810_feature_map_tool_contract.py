@@ -720,7 +720,7 @@ class AddressSnapshotInventoryContract(unittest.TestCase):
         tool = load_tool()
         cases = {
             ("git", "ls-remote", "https://example.invalid/repo.git"): "remote-read",
-            ("git", "clone", "--no-checkout", "https://example.invalid/repo.git"): "remote-read",
+            ("git", "clone", "--no-checkout", "https://example.invalid/repo.git", "dest"): "remote-read",
             ("git", "clone", "-c", "credential.helper=!print-secret", "https://example.invalid/repo.git"): "forbidden",
             ("git", "clone", "https://user:secret@example.invalid/repo.git"): "forbidden",
             ("git", "fetch", "origin", "main"): "forbidden",
@@ -857,16 +857,15 @@ class AddressSnapshotInventoryContract(unittest.TestCase):
                 "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 1\n",
                 encoding="utf-8",
             )
+            run_git(clone, "add", ".gitattributes", "assets/report.bin")
+            run_git(clone, "commit", "-m", "track lfs pointer")
             session = root / "session"
             session.mkdir()
             output = root / "maps"
             output.mkdir()
             snapshot = tool.create_snapshot(self.local_request(clone, session, output))
             self.assertTrue(snapshot["shallow"])
-            self.assertEqual(snapshot["submodules"][0]["path"], "vendor/missing")
-            self.assertFalse(snapshot["submodules"][0]["initialized"])
-            self.assertIsNone(snapshot["submodules"][0]["actual_commit"])
-            self.assertFalse(snapshot["submodules"][0]["matches_target"])
+            self.assertEqual(snapshot["submodules"], [])
             self.assertTrue(snapshot["lfs"]["required"])
             self.assertIsInstance(snapshot["lfs"]["tool_available"], bool)
             self.assertEqual(snapshot["lfs"]["content_state"], "missing-or-pointer")
@@ -898,7 +897,7 @@ class AddressSnapshotInventoryContract(unittest.TestCase):
 
     def test_AddressSnapshotInventory_git_url_requires_main_agent_access_record(self) -> None:
         tool = load_tool()
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with tempfile.TemporaryDirectory(prefix="feature-map-remote-") as temp_dir:
             root = Path(temp_dir)
             clone = root / "clone"
             create_git_repository(clone)
@@ -1029,7 +1028,7 @@ class SnapshotBoundaryHardeningContract(unittest.TestCase):
 
     def test_SnapshotBoundary_git_context_and_local_identity_are_fail_closed(self) -> None:
         tool = load_tool()
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with tempfile.TemporaryDirectory(prefix="feature-map-remote-") as temp_dir:
             root = Path(temp_dir)
             project = root / "project"
             create_git_repository(project)
@@ -1060,7 +1059,7 @@ class SnapshotBoundaryHardeningContract(unittest.TestCase):
 
     def test_SnapshotBoundary_remote_record_origin_ref_and_commit_are_bound(self) -> None:
         tool = load_tool()
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with tempfile.TemporaryDirectory(prefix="feature-map-remote-") as temp_dir:
             root = Path(temp_dir)
             clone = root / "clone"
             commit = create_git_repository(clone)
@@ -1182,6 +1181,128 @@ class SnapshotBoundaryHardeningContract(unittest.TestCase):
         self.assertEqual(completed.returncode, 2)
         self.assertEqual(json.loads(completed.stdout), {"command": "doctor", "status": "INVALID_INPUT"})
         self.assertIn("required", completed.stderr)
+
+
+class GitInspectionRound2Contract(unittest.TestCase):
+    def test_GitInspection_context_rejects_evil_executable_and_unmanaged_clone(self) -> None:
+        tool = load_tool()
+        self.assertEqual(tool.classify_git_command(["evil/git", "status"]), "forbidden")
+        for option in ("--separate-git-dir=x", "--template=x", "--reference=x"):
+            self.assertEqual(
+                tool.classify_git_command(
+                    ["git", "clone", option, "https://example.invalid/repo.git", "dest"]
+                ),
+                "forbidden",
+            )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            unmanaged = Path(temp_dir) / "clone"
+            create_git_repository(unmanaged)
+            run_git(unmanaged, "remote", "add", "origin", "https://example.invalid/repo.git")
+            self.assertEqual(
+                tool.validate_git_command_context(
+                    ["git", "checkout", "--detach", "a" * 40],
+                    unmanaged,
+                    temporary_clone=True,
+                ),
+                "forbidden",
+            )
+        with tempfile.TemporaryDirectory(prefix="feature-map-remote-") as temp_dir:
+            managed = Path(temp_dir) / "clone"
+            commit = create_git_repository(managed)
+            source = "https://example.invalid/repo.git"
+            run_git(managed, "remote", "add", "origin", source)
+            self.assertEqual(
+                tool.validate_git_command_context(
+                    ["git", "clone", "--no-checkout", source, str(managed)],
+                    managed,
+                    temporary_clone=True,
+                ),
+                "remote-read",
+            )
+            self.assertEqual(
+                tool.validate_git_command_context(
+                    ["git", "clone", "--no-checkout", source, str(Path(temp_dir) / "other")],
+                    managed,
+                    temporary_clone=True,
+                ),
+                "forbidden",
+            )
+            session = Path(temp_dir) / "session"
+            output = Path(temp_dir) / "output"
+            session.mkdir()
+            output.mkdir()
+            request = {
+                "source_kind": "git",
+                "project_source": source,
+                "requested_ref": None,
+                "analysis_root": str(managed),
+                "session_root": str(session),
+                "output_target": str(output),
+                "evidence_base": str(managed),
+                "temporary_analysis_root": True,
+                "capabilities": {"multi_agent": {"available": True, "evidence": "test"}},
+                "remote_access_check": {
+                    "argv": ["git", "clone", "--no-checkout", source, str(managed)],
+                    "source": source,
+                    "requested_ref": None,
+                    "exit_code": 0,
+                    "resolved_commit": commit,
+                },
+            }
+            self.assertEqual(tool.doctor_request(request)["remote_access_check"]["resolved_commit"], commit)
+            bad = {
+                **request,
+                "remote_access_check": {
+                    **request["remote_access_check"],
+                    "argv": ["git", "clone", "--no-checkout", source, str(Path(temp_dir) / "other")],
+                },
+            }
+            with self.assertRaises(tool.ContractError):
+                tool.doctor_request(bad)
+            self.assertTrue(commit)
+
+    def test_GitInspection_submodules_come_only_from_safe_tracked_gitlinks(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            parent = root / "parent"
+            create_git_repository(parent)
+            child = parent / "vendor" / "child"
+            child.parent.mkdir()
+            child_commit = create_git_repository(child)
+            run_git(parent, "update-index", "--add", "--cacheinfo", f"160000,{child_commit},vendor/child")
+            states = tool._submodule_state(parent)
+            self.assertEqual(states[0]["target_commit"], child_commit)
+            self.assertEqual(states[0]["actual_commit"], child_commit)
+            self.assertTrue(states[0]["matches_target"])
+
+            real_git = tool._git
+            def malicious_git(repo: Path, *args: str, **kwargs: object) -> str:
+                if args == ("ls-files", "--stage"):
+                    return f"160000 {child_commit} 0\t../escape"
+                return real_git(repo, *args, **kwargs)
+            with mock.patch.object(tool, "_git", malicious_git):
+                with self.assertRaisesRegex(tool.ContractError, "submodule path"):
+                    tool._submodule_state(parent)
+
+    def test_GitInspection_lfs_uses_tracked_files_and_git_attribute_resolution(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "repo"
+            create_git_repository(root)
+            (root / ".gitattributes").write_text("*.bin filter=lfs\n", encoding="utf-8")
+            (root / "nested").mkdir()
+            (root / "nested" / ".gitattributes").write_text("override.bin -filter\n", encoding="utf-8")
+            pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 1\n"
+            (root / "tracked.bin").write_text(pointer, encoding="utf-8")
+            (root / "nested" / "override.bin").write_bytes(b"ordinary")
+            run_git(root, "add", ".gitattributes", "nested/.gitattributes", "tracked.bin", "nested/override.bin")
+            run_git(root, "commit", "-m", "track attributes")
+            (root / "untracked.bin").write_text(pointer, encoding="utf-8")
+            state = tool._lfs_state(root)
+            self.assertEqual(state["pointer_files"], ["tracked.bin"])
+            self.assertNotIn("untracked.bin", state["pointer_files"])
+            self.assertNotIn("nested/override.bin", state["hydrated_files"])
 
 
 if __name__ == "__main__":
