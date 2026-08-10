@@ -853,6 +853,7 @@ class SessionStateContract(unittest.TestCase):
             "task_id": "task-1",
             "status": "ACCEPTED",
             "decision_dependencies": ["decision-scope-1"],
+            "permissions": {},
         }
         self.tool.record_event(
             session,
@@ -1590,6 +1591,77 @@ class SessionHardeningRound1Contract(unittest.TestCase):
             final = self.tool.load_session(session_root)
             self.assertEqual(len(final["failure_registry"]), 24)
             self.assertEqual(final["artifact_revision"], initial_revision + 24)
+
+
+class SessionContractAlignmentRound2Contract(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tool = load_tool()
+        self.schema = json.loads(SESSION_SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _task(**overrides: object) -> dict[str, object]:
+        task: dict[str, object] = {
+            "task_id": "task-1",
+            "status": "PLANNED",
+            "decision_dependencies": [],
+            "permissions": {},
+        }
+        task.update(overrides)
+        return task
+
+    def test_SessionContractAlignment_task_permissions_is_required_by_runtime_and_schema(self) -> None:
+        task = self._task()
+        task.pop("permissions")
+        session = minimal_session()
+        session["task_registry"] = {"task-1": task}
+
+        self.assertTrue(self.tool.validate_session(session))
+        self.assertIn("permissions", self.schema["$defs"]["task"]["required"])
+
+    def test_SessionContractAlignment_permission_decision_id_is_string_in_runtime_and_schema(self) -> None:
+        session = minimal_session()
+        session["task_registry"] = {
+            "task-1": self._task(
+                permissions={
+                    "permission-1": {
+                        "permission_id": "permission-1",
+                        "task_id": "task-1",
+                        "status": "RESOLVED",
+                        "decision_id": 7,
+                    }
+                }
+            )
+        }
+
+        self.assertTrue(self.tool.validate_session(session))
+        self.assertEqual(
+            self.schema["$defs"]["permission"]["properties"]["decision_id"]["type"],
+            "string",
+        )
+
+    def test_SessionContractAlignment_affected_phases_uses_runtime_phase_domain_in_schema(self) -> None:
+        session = minimal_session()
+        session["decisions"] = [
+            {
+                "decision_id": "decision-1",
+                "decision_key": "scope",
+                "question": "Which scope?",
+                "original_answer": "all",
+                "conclusion": "all",
+                "affected_phases": ["NOT_A_PHASE"],
+                "decision_dependencies": [],
+                "revision": 1,
+                "valid": True,
+                "confirmed_at": "2026-08-10T00:00:00Z",
+                "supersedes_decision_id": None,
+            }
+        ]
+
+        self.assertTrue(self.tool.validate_session(session))
+        self.assertEqual(
+            self.schema["$defs"]["decision"]["properties"]["affected_phases"]["items"]["enum"],
+            list(self.tool.PHASES),
+        )
 
 
 class AddressSnapshotInventoryContract(unittest.TestCase):

@@ -2600,9 +2600,9 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
             ):
                 errors.append(f"task_registry.{key}.decision_dependencies: expected string array")
             permissions = task.get("permissions")
-            if permissions is not None and not isinstance(permissions, Mapping):
+            if not isinstance(permissions, Mapping):
                 errors.append(f"task_registry.{key}.permissions: expected object")
-            elif isinstance(permissions, Mapping):
+            else:
                 for permission_id, permission in permissions.items():
                     if not isinstance(permission_id, str) or not permission_id:
                         errors.append(f"task_registry.{key}.permissions: invalid key")
@@ -2622,6 +2622,14 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
                     if permission.get("status") not in {"REQUESTED", "RESOLVED"}:
                         errors.append(
                             f"task_registry.{key}.permissions.{permission_id}: invalid status"
+                        )
+                    decision_id = permission.get("decision_id")
+                    if "decision_id" in permission and (
+                        not isinstance(decision_id, str) or not decision_id
+                    ):
+                        errors.append(
+                            f"task_registry.{key}.permissions.{permission_id}.decision_id: "
+                            "expected non-empty string"
                         )
     artifacts = payload.get("artifact_registry")
     if isinstance(artifacts, Mapping):
@@ -2901,6 +2909,26 @@ def _run_self_test() -> None:
         "invalidation",
     }.issubset(session_schema.get("$defs", {})):
         raise ContractError("session schema nested definitions are incomplete")
+    session_definitions = session_schema["$defs"]
+    if "permissions" not in session_definitions["task"].get("required", ()):
+        raise ContractError("session task permissions acceptance domain does not match runtime")
+    if (
+        session_definitions["permission"]
+        .get("properties", {})
+        .get("decision_id", {})
+        .get("type")
+        != "string"
+    ):
+        raise ContractError("session permission decision acceptance domain does not match runtime")
+    if (
+        session_definitions["decision"]
+        .get("properties", {})
+        .get("affected_phases", {})
+        .get("items", {})
+        .get("enum")
+        != list(PHASES)
+    ):
+        raise ContractError("session phase acceptance domain does not match runtime")
     if graph_schema.get("properties", {}).get("schema_version", {}).get("const") != SCHEMA_VERSION:
         raise ContractError("graph schema version does not match runtime")
     if graph_schema.get("properties", {}).get("protocol_version", {}).get("const") != PROTOCOL_VERSION:
@@ -2961,6 +2989,55 @@ def _run_self_test() -> None:
         }
         if not validate_session(invalid_nested):
             raise ContractError("nested session validator self-test failed")
+        invalid_task_permissions = dict(bootstrap)
+        invalid_task_permissions["task_registry"] = {
+            "task-1": {
+                "task_id": "task-1",
+                "status": "PLANNED",
+                "decision_dependencies": [],
+            }
+        }
+        invalid_permission_decision = dict(bootstrap)
+        invalid_permission_decision["task_registry"] = {
+            "task-1": {
+                "task_id": "task-1",
+                "status": "PLANNED",
+                "decision_dependencies": [],
+                "permissions": {
+                    "permission-1": {
+                        "permission_id": "permission-1",
+                        "task_id": "task-1",
+                        "status": "RESOLVED",
+                        "decision_id": 1,
+                    }
+                },
+            }
+        }
+        invalid_decision_phase = dict(bootstrap)
+        invalid_decision_phase["decisions"] = [
+            {
+                "decision_id": "decision-1",
+                "decision_key": "scope",
+                "question": "Which scope?",
+                "original_answer": "all",
+                "conclusion": "all",
+                "affected_phases": ["NOT_A_PHASE"],
+                "decision_dependencies": [],
+                "revision": 1,
+                "valid": True,
+                "confirmed_at": _utc_now(),
+                "supersedes_decision_id": None,
+            }
+        ]
+        if not all(
+            validate_session(payload)
+            for payload in (
+                invalid_task_permissions,
+                invalid_permission_decision,
+                invalid_decision_phase,
+            )
+        ):
+            raise ContractError("nested session acceptance-domain self-test failed")
 
 
 def _validate_internal_output(path: Path, addresses: Mapping[str, Any]) -> None:
