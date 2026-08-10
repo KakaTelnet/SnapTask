@@ -98,6 +98,45 @@ def minimal_packet() -> dict[str, object]:
     }
 
 
+def minimal_evidence_reference() -> dict[str, object]:
+    return {
+        "evidence_id": "evidence-1",
+        "snapshot_id": "snapshot-1",
+        "path": "src/example.py",
+        "symbol": "example",
+        "line_start": 1,
+        "line_end": 2,
+        "evidence_type": "production-code",
+    }
+
+
+def minimal_chain_stage() -> dict[str, object]:
+    return {
+        "stage": "entry",
+        "rating": "SUPPORTED",
+        "evidence_refs": ["evidence-1"],
+        "rationale": "The entry is directly registered.",
+    }
+
+
+def minimal_feature() -> dict[str, object]:
+    return {
+        "feature_id": "feature-1",
+        "name": "Example feature",
+        "roles": ["operator"],
+        "surfaces": ["web"],
+        "state": "Implemented",
+        "confidence": "HIGH",
+        "current_behavior": "Performs the example outcome.",
+        "product_intent": "Retain the example outcome.",
+        "intent_delta": "none",
+        "production_reachability": {},
+        "chain_coverage": [minimal_chain_stage()],
+        "evidence_refs": ["evidence-1"],
+        "coverage_refs": ["coverage-1"],
+    }
+
+
 def minimal_graph() -> dict[str, object]:
     return {
         "schema_version": 1,
@@ -194,6 +233,65 @@ class CliSchemaContract(unittest.TestCase):
         self.assertEqual(completed.stdout, "")
         self.assertIn("malformed JSON", completed.stderr)
 
+    def test_CliSchema_non_object_json_cli_is_invalid_input(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "array.json"
+            source.write_text("[]\n", encoding="utf-8")
+            completed = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "doctor", "--request", str(source)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(completed.returncode, 2)
+        self.assertEqual(completed.stdout, "")
+        self.assertIn("JSON object", completed.stderr)
+
+    def test_CliSchema_blocked_commands_emit_one_stable_json_object(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inputs = {
+                name: root / f"{name}.json"
+                for name in ("request", "snapshot", "event", "cause", "packet", "graph")
+            }
+            for path in inputs.values():
+                path.write_text("{}\n", encoding="utf-8")
+            commands = {
+                "doctor": ["--request", str(inputs["request"])],
+                "snapshot": ["--request", str(inputs["request"]), "--output", str(root / "out.json")],
+                "inventory": ["--analysis-root", str(root), "--snapshot", str(inputs["snapshot"]), "--output", str(root / "inventory.json")],
+                "session-init": ["--request", str(inputs["request"]), "--session-root", str(root / "session")],
+                "session-status": ["--session-root", str(root / "session")],
+                "session-next": ["--session-root", str(root / "session")],
+                "session-record": ["--session-root", str(root / "session"), "--event", str(inputs["event"])],
+                "session-checkpoint": ["--session-root", str(root / "session")],
+                "session-transition": ["--session-root", str(root / "session"), "--to", "inventory"],
+                "session-resume": ["--session-root", str(root / "session"), "--snapshot", str(inputs["snapshot"])],
+                "session-invalidate": ["--session-root", str(root / "session"), "--cause", str(inputs["cause"])],
+                "validate-packet": ["--session-root", str(root / "session"), "--packet", str(inputs["packet"])],
+                "validate-graph": ["--session-root", str(root / "session"), "--graph", str(inputs["graph"])],
+                "render": ["--session-root", str(root / "session"), "--snapshot", str(inputs["snapshot"]), "--graph", str(inputs["graph"]), "--draft", str(root / "draft.md")],
+                "lint": ["--session-root", str(root / "session"), "--snapshot", str(inputs["snapshot"]), "--graph", str(inputs["graph"]), "--markdown", str(root / "draft.md")],
+            }
+            self.assertEqual(len(commands), 15)
+            for command, arguments in commands.items():
+                with self.subTest(command=command):
+                    completed = subprocess.run(
+                        [sys.executable, str(TOOL_PATH), command, *arguments],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+                    expected = {"command": command, "status": "BLOCKED_PREREQUISITE"}
+                    self.assertEqual(completed.returncode, 3)
+                    self.assertEqual(json.loads(completed.stdout), expected)
+                    self.assertEqual(
+                        completed.stdout,
+                        json.dumps(expected, sort_keys=True) + "\n",
+                    )
+                    self.assertEqual(len(completed.stdout.splitlines()), 1)
+                    self.assertIn("blocked prerequisite", completed.stderr)
+
     def test_CliSchema_load_json_rejects_non_object(self) -> None:
         tool = load_tool()
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -270,6 +368,21 @@ class CliSchemaContract(unittest.TestCase):
         session["protocol_version"] = "2.0"
         self.assertTrue(any("protocol_version" in error for error in tool.validate_session(session)))
 
+    def test_CliSchema_session_validator_matches_published_structure(self) -> None:
+        tool = load_tool()
+        invalid_cases = {
+            "boolean schema version": {**minimal_session(), "schema_version": True},
+            "unexpected top level": {**minimal_session(), "unexpected": True},
+            "non-object decision": {**minimal_session(), "decisions": [1]},
+            "non-object degradation": {**minimal_session(), "degradations": [1]},
+            "non-object invalidation": {**minimal_session(), "invalidations": [1]},
+            "empty session id": {**minimal_session(), "session_id": ""},
+            "non-string timestamp": {**minimal_session(), "created_at": 42},
+        }
+        for label, payload in invalid_cases.items():
+            with self.subTest(label=label):
+                self.assertTrue(tool.validate_session(payload), label)
+
     def test_CliSchema_session_validator_reports_every_missing_top_level_field(self) -> None:
         tool = load_tool()
         required = set(minimal_session())
@@ -296,6 +409,35 @@ class CliSchemaContract(unittest.TestCase):
             candidate[field] = value
             self.assertTrue(any(field in error for error in tool.validate_packet(candidate, session)), field)
 
+    def test_CliSchema_packet_validator_matches_published_recursive_structure(self) -> None:
+        tool = load_tool()
+        session = minimal_session()
+        packet = minimal_packet()
+        packet["starting_evidence_refs"] = [minimal_evidence_reference()]
+        packet["new_evidence_refs"] = [minimal_evidence_reference()]
+        packet["extension"] = {"allowed": True}
+        self.assertEqual(tool.validate_packet(packet, session), [])
+
+        invalid_cases = {
+            "boolean schema version": {**packet, "schema_version": True},
+            "empty packet id": {**packet, "packet_id": ""},
+            "non-string summary": {**packet, "task_summary": 42},
+            "non-array roles": {**packet, "roles": {}},
+            "non-object coverage": {**packet, "coverage": []},
+            "missing evidence fields": {**packet, "starting_evidence_refs": [{}]},
+            "boolean evidence line": {
+                **packet,
+                "new_evidence_refs": [{**minimal_evidence_reference(), "line_start": True}],
+            },
+            "empty evidence path": {
+                **packet,
+                "new_evidence_refs": [{**minimal_evidence_reference(), "path": ""}],
+            },
+        }
+        for label, payload in invalid_cases.items():
+            with self.subTest(label=label):
+                self.assertTrue(tool.validate_packet(payload, session), label)
+
     def test_CliSchema_graph_validator_checks_required_fields_versions_and_identity(self) -> None:
         tool = load_tool()
         session = minimal_session()
@@ -316,6 +458,80 @@ class CliSchemaContract(unittest.TestCase):
             candidate = minimal_graph()
             candidate["metadata"] = dict(candidate["metadata"], **{field: "other"})
             self.assertTrue(any(field in error for error in tool.validate_graph(candidate, session)), field)
+
+    def test_CliSchema_graph_validator_matches_published_recursive_structure(self) -> None:
+        tool = load_tool()
+        session = minimal_session()
+        graph = minimal_graph()
+        packet = minimal_packet()
+        packet["starting_evidence_refs"] = [minimal_evidence_reference()]
+        graph["current_features"] = [minimal_feature()]
+        graph["canonical_evidence"] = [minimal_evidence_reference()]
+        graph["accepted_packets"] = [packet]
+        graph["metadata"] = {**graph["metadata"], "extension": True}
+        self.assertEqual(tool.validate_graph(graph, session), [])
+
+        object_array_fields = (
+            "roles",
+            "surfaces",
+            "isolated_evidence",
+            "investigation_items",
+            "human_review_requests",
+        )
+        invalid_cases = {
+            "boolean schema version": {**graph, "schema_version": True},
+            "unexpected top level": {**graph, "unexpected": True},
+            "non-string metadata timestamp": {
+                **graph,
+                "metadata": {**graph["metadata"], "created_at": 42},
+            },
+            "empty metadata session": {
+                **graph,
+                "metadata": {**graph["metadata"], "session_id": ""},
+            },
+            "empty feature": {**graph, "current_features": [{}]},
+            "null packet": {**graph, "accepted_packets": [None]},
+            "missing canonical evidence fields": {**graph, "canonical_evidence": [{}]},
+            "empty chain stage": {
+                **graph,
+                "current_features": [{**minimal_feature(), "chain_coverage": [{}]}],
+            },
+            "invalid chain rating": {
+                **graph,
+                "current_features": [
+                    {
+                        **minimal_feature(),
+                        "chain_coverage": [
+                            {**minimal_chain_stage(), "rating": "NOT_IN_SCHEMA"}
+                        ],
+                    }
+                ],
+            },
+            "non-scalar chain rating": {
+                **graph,
+                "current_features": [
+                    {
+                        **minimal_feature(),
+                        "chain_coverage": [
+                            {**minimal_chain_stage(), "rating": {"invalid": True}}
+                        ],
+                    }
+                ],
+            },
+            "non-string feature role": {
+                **graph,
+                "current_features": [{**minimal_feature(), "roles": [1]}],
+            },
+        }
+        invalid_cases.update(
+            {
+                f"non-object {field} item": {**graph, field: [1]}
+                for field in object_array_fields
+            }
+        )
+        for label, payload in invalid_cases.items():
+            with self.subTest(label=label):
+                self.assertTrue(tool.validate_graph(payload, session), label)
 
 
 if __name__ == "__main__":
