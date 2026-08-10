@@ -5,19 +5,10 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schema_version",
-    "protocol_version",
-    "metadata",
-    "roles",
-    "surfaces",
-    "current_features",
-    "non_current_functions",
-    "isolated_evidence",
-    "canonical_evidence",
-    "investigation_items",
-    "accepted_packets",
-    "human_review_requests",
-    "coverage"
+    "schema_version", "protocol_version", "metadata", "roles", "surfaces",
+    "current_features", "non_current_functions", "isolated_evidence",
+    "canonical_evidence", "investigation_items", "accepted_packets",
+    "human_review_requests", "coverage"
   ],
   "properties": {
     "schema_version": {"const": 1},
@@ -34,8 +25,35 @@
         "updated_at": {"type": "string", "format": "date-time"}
       }
     },
-    "roles": {"type": "array", "items": {"type": "object"}},
-    "surfaces": {"type": "array", "items": {"type": "object"}},
+    "roles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "role_id", "name", "actor_type", "responsibilities", "goals",
+          "permissions", "data_scope", "accessible_domains", "common_features",
+          "distinct_features", "evidence_refs", "placeholder", "investigation_status"
+        ]
+      }
+    },
+    "surfaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["surface_id", "surface_type", "name", "terminal_classification", "terminal_refs"],
+        "properties": {
+          "surface_id": {"type": "string", "minLength": 1},
+          "surface_type": {"type": "string", "minLength": 1},
+          "name": {"type": "string", "minLength": 1},
+          "terminal_classification": {
+            "enum": ["CURRENT_FEATURE", "NON_CURRENT_FUNCTION", "ISOLATED_EVIDENCE", "EXCLUDED", "BLOCKED", "NOT_PRODUCT", "UNRESOLVED"]
+          },
+          "terminal_refs": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
     "current_features": {"type": "array", "items": {"$ref": "#/$defs/feature"}},
     "non_current_functions": {"type": "array", "items": {"$ref": "#/$defs/feature"}},
     "isolated_evidence": {"type": "array", "items": {"type": "object"}},
@@ -50,29 +68,14 @@
       "type": "object",
       "additionalProperties": true,
       "required": [
-        "schema_version",
-        "protocol_version",
-        "packet_id",
-        "session_id",
-        "snapshot_id",
-        "task_id",
-        "task_summary",
-        "investigation_question",
-        "starting_evidence_refs",
-        "new_evidence_refs",
-        "processed_investigation_items",
-        "roles",
-        "candidate_functions",
-        "isolated_capabilities",
-        "referrals",
-        "permission_requests",
-        "boundary_observations",
-        "excluded_hypotheses",
-        "conclusion",
-        "remaining_unknowns",
-        "coverage",
-        "suggested_state",
-        "suggested_confidence"
+        "schema_version", "protocol_version", "packet_id", "session_id", "snapshot_id",
+        "task_id", "task_summary", "investigation_question", "starting_evidence_refs",
+        "new_evidence_refs", "processed_investigation_items", "roles", "candidate_functions",
+        "isolated_capabilities", "referrals", "permission_requests", "boundary_observations",
+        "excluded_hypotheses", "conclusion", "remaining_unknowns", "coverage",
+        "suggested_state", "suggested_confidence", "primary_scope",
+        "authorized_lookup_scope", "prohibited_scope", "permissions", "commands_observed",
+        "forbidden_action_declarations", "independence_group", "blinded_from_task_ids"
       ],
       "properties": {
         "schema_version": {"const": 1},
@@ -81,8 +84,8 @@
         "session_id": {"type": "string", "minLength": 1},
         "snapshot_id": {"type": "string", "minLength": 1},
         "task_id": {"type": "string", "minLength": 1},
-        "task_summary": {"type": "string"},
-        "investigation_question": {"type": "string"},
+        "task_summary": {"type": "string", "minLength": 1},
+        "investigation_question": {"type": "string", "minLength": 1},
         "starting_evidence_refs": {"type": "array", "items": {"$ref": "#/$defs/evidence_reference"}},
         "new_evidence_refs": {"type": "array", "items": {"$ref": "#/$defs/evidence_reference"}},
         "processed_investigation_items": {"type": "array"},
@@ -93,22 +96,31 @@
         "permission_requests": {"type": "array"},
         "boundary_observations": {"type": "array"},
         "excluded_hypotheses": {"type": "array"},
-        "conclusion": {"type": "string"},
+        "conclusion": {"type": "string", "minLength": 1},
         "remaining_unknowns": {"type": "array"},
         "coverage": {"type": "object"},
-        "suggested_state": {"type": "string"},
-        "suggested_confidence": {"type": "string"}
+        "suggested_state": {"enum": ["Implemented", "Partially implemented", "Declared", "Planned", "Disabled or deprecated", "Uncertain or conflicting"]},
+        "suggested_confidence": {"enum": ["High", "Medium", "Low"]},
+        "primary_scope": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "authorized_lookup_scope": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "prohibited_scope": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "permissions": {"type": "array", "items": {"type": "object"}},
+        "commands_observed": {"type": "array", "items": {"type": "object"}},
+        "forbidden_action_declarations": {"type": "object"},
+        "independence_group": {"type": "string", "minLength": 1},
+        "blinded_from_task_ids": {"type": "array", "items": {"type": "string", "minLength": 1}}
       }
     },
     "chain_stage": {
       "type": "object",
       "additionalProperties": true,
-      "required": ["stage", "rating", "evidence_refs"],
+      "required": ["stage", "rating", "material", "evidence_refs", "rationale"],
       "properties": {
-        "stage": {"type": "string", "minLength": 1},
-        "rating": {"enum": ["SUPPORTED", "PARTIAL", "MISSING", "NOT_APPLICABLE", "UNKNOWN"]},
-        "evidence_refs": {"type": "array", "items": {"type": "string"}},
-        "rationale": {"type": "string"}
+        "stage": {"enum": ["entry", "role-and-permission", "trigger-and-preconditions", "business-rules", "data-and-state-changes", "external-side-effects", "success-failure-and-boundary-results", "test-or-contract-evidence"]},
+        "rating": {"enum": ["SUPPORTED", "MISSING", "NOT_APPLICABLE", "UNKNOWN"]},
+        "material": {"type": "boolean"},
+        "evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "rationale": {"type": "string", "minLength": 1}
       }
     },
     "evidence_reference": {
@@ -122,41 +134,53 @@
         "symbol": {"type": ["string", "null"]},
         "line_start": {"type": ["integer", "null"], "minimum": 1},
         "line_end": {"type": ["integer", "null"], "minimum": 1},
-        "evidence_type": {"type": "string", "minLength": 1}
+        "evidence_type": {"type": "string", "minLength": 1},
+        "claim_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "external_source": {"type": "boolean"},
+        "external_access_decision_id": {"type": "string", "minLength": 1}
       }
     },
     "feature": {
       "type": "object",
       "additionalProperties": true,
       "required": [
-        "feature_id",
-        "name",
-        "roles",
-        "surfaces",
-        "state",
-        "confidence",
-        "current_behavior",
-        "product_intent",
-        "intent_delta",
-        "production_reachability",
-        "chain_coverage",
-        "evidence_refs",
-        "coverage_refs"
+        "feature_id", "name", "feature_type", "domain", "roles", "system_actor",
+        "product_goal", "business_object", "observable_result", "surfaces", "state",
+        "confidence", "current_behavior", "product_intent", "intent_delta",
+        "production_reachability", "dead_code_assessment", "chain_coverage",
+        "availability_conditions", "paths", "interactions", "data_state_effects",
+        "external_side_effects", "evidence_groups", "evidence_refs",
+        "contrary_evidence_refs", "coverage_refs", "unknowns"
       ],
       "properties": {
         "feature_id": {"type": "string", "minLength": 1},
         "name": {"type": "string", "minLength": 1},
-        "roles": {"type": "array", "items": {"type": "string"}},
-        "surfaces": {"type": "array", "items": {"type": "string"}},
-        "state": {"type": "string"},
-        "confidence": {"type": "string"},
+        "feature_type": {"type": "string", "minLength": 1},
+        "domain": {"type": "string", "minLength": 1},
+        "roles": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "system_actor": {"type": ["string", "null"]},
+        "product_goal": {"type": "string", "minLength": 1},
+        "business_object": {"type": "string", "minLength": 1},
+        "observable_result": {"type": "string", "minLength": 1},
+        "surfaces": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "state": {"enum": ["Implemented", "Partially implemented", "Declared", "Planned", "Disabled or deprecated", "Uncertain or conflicting"]},
+        "confidence": {"enum": ["High", "Medium", "Low"]},
         "current_behavior": {"type": "string"},
         "product_intent": {"type": "string"},
         "intent_delta": {"type": "string"},
         "production_reachability": {"type": "object"},
-        "chain_coverage": {"type": "array", "items": {"$ref": "#/$defs/chain_stage"}},
-        "evidence_refs": {"type": "array", "items": {"type": "string"}},
-        "coverage_refs": {"type": "array", "items": {"type": "string"}}
+        "dead_code_assessment": {"type": ["object", "null"]},
+        "chain_coverage": {"type": "array", "minItems": 8, "maxItems": 8, "items": {"$ref": "#/$defs/chain_stage"}},
+        "availability_conditions": {"type": "array", "items": {"type": "object"}},
+        "paths": {"type": "array", "items": {"type": "string"}},
+        "interactions": {"type": "array", "items": {"type": "object"}},
+        "data_state_effects": {"type": "array"},
+        "external_side_effects": {"type": "array"},
+        "evidence_groups": {"type": "array", "items": {"type": "object"}},
+        "evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "contrary_evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "coverage_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "unknowns": {"type": "array", "items": {"type": "string"}}
       }
     }
   }

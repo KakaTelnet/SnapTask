@@ -104,19 +104,60 @@ EVENT_KINDS = frozenset(
 )
 
 TASK_TRANSITIONS = {
-    "PLANNED": {"QUEUED", "STALE", "FAILED", "REPLAN_REQUIRED"},
-    "QUEUED": {"RUNNING", "STALE", "FAILED", "REPLAN_REQUIRED"},
-    "RUNNING": {"SUBMITTED", "WAITING_PERMISSION", "STALE", "FAILED", "REPLAN_REQUIRED"},
-    "WAITING_PERMISSION": {"RUNNING", "STALE", "FAILED", "REPLAN_REQUIRED"},
-    "SUBMITTED": {"SCHEMA_VALID", "REVISION_REQUESTED", "STALE", "FAILED"},
-    "REVISION_REQUESTED": {"RUNNING", "STALE", "FAILED", "REPLAN_REQUIRED"},
-    "SCHEMA_VALID": {"ACCEPTED", "REVISION_REQUESTED", "STALE", "FAILED"},
-    "ACCEPTED": {"MERGED", "STALE", "REPLAN_REQUIRED"},
-    "MERGED": {"STALE", "REPLAN_REQUIRED"},
-    "REPLAN_REQUIRED": {"STALE"},
-    "STALE": set(),
-    "FAILED": set(),
+    "PLANNED": {"READY"},
+    "READY": {"RUNNING", "REFERRED"},
+    "RUNNING": {"SUBMITTED", "WAITING_PERMISSION", "REFERRED"},
+    "WAITING_PERMISSION": {"RUNNING", "BLOCKED"},
+    "SUBMITTED": {"ACCEPTED", "CORRECTION_REQUESTED"},
+    "CORRECTION_REQUESTED": {"SUBMITTED"},
+    "REFERRED": {"ACCEPTED", "BLOCKED"},
+    "ACCEPTED": set(),
+    "BLOCKED": set(),
 }
+
+TASK_REQUIRED_FIELDS = (
+    "task_id",
+    "session_id",
+    "snapshot_id",
+    "protocol_version",
+    "status",
+    "task_type",
+    "creation_reason",
+    "priority",
+    "independence_group",
+    "blinded_from_task_ids",
+    "business_domain",
+    "business_objects",
+    "target_roles",
+    "assigned_investigation_item_ids",
+    "assigned_product_surfaces",
+    "relevant_states_entities",
+    "channels",
+    "neighboring_domain_interfaces",
+    "explicit_exclusions",
+    "primary_scope",
+    "authorized_lookup_scope",
+    "prohibited_scope",
+    "permissions",
+    "decision_dependencies",
+    "correction_count",
+    "invalidated",
+)
+TASK_ARRAY_FIELDS = (
+    "blinded_from_task_ids",
+    "business_objects",
+    "target_roles",
+    "assigned_investigation_item_ids",
+    "assigned_product_surfaces",
+    "relevant_states_entities",
+    "channels",
+    "neighboring_domain_interfaces",
+    "explicit_exclusions",
+    "primary_scope",
+    "authorized_lookup_scope",
+    "prohibited_scope",
+    "decision_dependencies",
+)
 
 SESSION_REQUIRED_FIELDS = (
     "schema_version",
@@ -161,6 +202,14 @@ PACKET_REQUIRED_FIELDS = (
     "coverage",
     "suggested_state",
     "suggested_confidence",
+    "primary_scope",
+    "authorized_lookup_scope",
+    "prohibited_scope",
+    "permissions",
+    "commands_observed",
+    "forbidden_action_declarations",
+    "independence_group",
+    "blinded_from_task_ids",
 )
 
 GRAPH_REQUIRED_FIELDS = (
@@ -197,21 +246,74 @@ EVIDENCE_REFERENCE_REQUIRED_FIELDS = (
 CHAIN_STAGE_REQUIRED_FIELDS = (
     "stage",
     "rating",
+    "material",
     "evidence_refs",
+    "rationale",
 )
 
 CHAIN_STAGE_RATINGS = {
     "SUPPORTED",
-    "PARTIAL",
     "MISSING",
     "NOT_APPLICABLE",
     "UNKNOWN",
 }
 
+CHAIN_STAGES = (
+    "entry",
+    "role-and-permission",
+    "trigger-and-preconditions",
+    "business-rules",
+    "data-and-state-changes",
+    "external-side-effects",
+    "success-failure-and-boundary-results",
+    "test-or-contract-evidence",
+)
+
+FEATURE_STATES = {
+    "Implemented",
+    "Partially implemented",
+    "Declared",
+    "Planned",
+    "Disabled or deprecated",
+    "Uncertain or conflicting",
+}
+CONFIDENCE_LEVELS = {"High", "Medium", "Low"}
+SURFACE_TERMINALS = {
+    "CURRENT_FEATURE",
+    "NON_CURRENT_FUNCTION",
+    "ISOLATED_EVIDENCE",
+    "EXCLUDED",
+    "BLOCKED",
+    "NOT_PRODUCT",
+    "UNRESOLVED",
+}
+BLOCKED_REASON_CATEGORIES = {
+    "PERMISSION_DENIED",
+    "UNREADABLE_OR_CORRUPT_CONTENT",
+    "MISSING_DEPENDENCY_OR_GENERATED_CONTENT",
+    "MISSING_SUBMODULE_OR_LFS_DATA",
+    "UNAUTHORIZED_EXECUTION",
+    "UNAVAILABLE_EXTERNAL_SOURCE",
+}
+FORBIDDEN_SUBAGENT_ACTIONS = {
+    "build",
+    "test",
+    "start-service",
+    "install-dependency",
+    "project-script",
+    "direct-user-contact",
+}
+
 FEATURE_REQUIRED_FIELDS = (
     "feature_id",
     "name",
+    "feature_type",
+    "domain",
     "roles",
+    "system_actor",
+    "product_goal",
+    "business_object",
+    "observable_result",
     "surfaces",
     "state",
     "confidence",
@@ -219,9 +321,18 @@ FEATURE_REQUIRED_FIELDS = (
     "product_intent",
     "intent_delta",
     "production_reachability",
+    "dead_code_assessment",
     "chain_coverage",
+    "availability_conditions",
+    "paths",
+    "interactions",
+    "data_state_effects",
+    "external_side_effects",
+    "evidence_groups",
     "evidence_refs",
+    "contrary_evidence_refs",
     "coverage_refs",
+    "unknowns",
 )
 
 
@@ -242,6 +353,11 @@ class FeatureMapArgumentParser(argparse.ArgumentParser):
 
     def error(self, message: str) -> None:
         raise ContractError(message)
+
+
+def _canonical_digest(payload: Mapping[str, Any]) -> str:
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -986,9 +1102,11 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
             raise ContractError("session task_registry must be an object")
         if task_id in registry:
             raise ContractError(f"duplicate task_id: {task_id}")
-        task.setdefault("decision_dependencies", [])
-        task.setdefault("permissions", {})
-        task.setdefault("session_id", session.get("session_id"))
+        task_errors = _validate_task_contract(
+            task, session.get("session_id"), session.get("snapshot_id")
+        )
+        if task_errors:
+            raise ContractError("invalid task: " + "; ".join(task_errors))
         registry[task_id] = task
 
     elif kind == "task-transitioned":
@@ -998,6 +1116,8 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
         task = registry.get(task_id) if isinstance(registry, Mapping) else None
         if not isinstance(task, MutableMapping):
             raise ContractError(f"unknown task_id: {task_id}")
+        if task.get("invalidated") is True:
+            raise PrerequisiteError("an invalidated task cannot transition; repartition with a new task_id")
         current = task.get("status")
         if target not in TASK_TRANSITIONS.get(str(current), set()):
             raise PrerequisiteError(f"illegal task transition: {current} -> {target}")
@@ -1152,7 +1272,7 @@ def allowed_transition(session: Mapping[str, Any], target: str) -> list[str]:
                     task.get(flag) is True
                     for flag in ("low_confidence", "material_conflict", "required_high_impact")
                 )
-                if required and task.get("status") not in {"ACCEPTED", "MERGED"}:
+                if required and task.get("invalidated") is not True and task.get("status") != "ACCEPTED":
                     incomplete.append(task)
         if incomplete:
             errors.append("incomplete required research tasks block omission audit")
@@ -1257,7 +1377,7 @@ def invalidate_dependents(
     tasks = session.get("task_registry")
     if isinstance(tasks, Mapping):
         for task_id, task in tasks.items():
-            if not isinstance(task, MutableMapping) or task.get("status") == "STALE":
+            if not isinstance(task, MutableMapping) or task.get("invalidated") is True:
                 continue
             matched = bool(decision_ids.intersection(task.get("decision_dependencies", [])))
             matched = matched or bool(role_ids.intersection(task.get("role_dependencies", [])))
@@ -1265,7 +1385,7 @@ def invalidate_dependents(
                 snapshot_id is not None and task.get("snapshot_id") not in {None, snapshot_id}
             )
             if matched:
-                task["status"] = "STALE"
+                task["invalidated"] = True
                 task["invalidated_at"] = _utc_now()
                 affected_tasks.append(str(task_id))
     if affected_phases and session.get("current_phase") in PHASES:
@@ -2478,6 +2598,16 @@ def _validate_evidence_reference(payload: Any) -> list[str]:
             or payload[field] < 1
         ):
             errors.append(f"{field}: expected integer >= 1 or null")
+    if "claim_ids" in payload:
+        claim_ids = payload.get("claim_ids")
+        if not isinstance(claim_ids, list) or not all(
+            isinstance(item, str) and item for item in claim_ids
+        ):
+            errors.append("claim_ids: expected non-empty string array")
+    if payload.get("external_source") is not None and not isinstance(
+        payload.get("external_source"), bool
+    ):
+        errors.append("external_source: expected boolean")
     return errors
 
 
@@ -2500,6 +2630,17 @@ def _validate_chain_stage(payload: Any) -> list[str]:
     error = _type_error(payload, "rationale", str)
     if error:
         errors.append(error)
+    if "material" in payload and not isinstance(payload.get("material"), bool):
+        errors.append("material: expected boolean")
+    rating = payload.get("rating")
+    evidence_refs = payload.get("evidence_refs")
+    rationale = payload.get("rationale")
+    if rating == "SUPPORTED" and isinstance(evidence_refs, list) and not evidence_refs:
+        errors.append("SUPPORTED: requires evidence_refs")
+    if isinstance(rating, str) and rating in {"NOT_APPLICABLE", "MISSING", "UNKNOWN"} and (
+        not isinstance(rationale, str) or not rationale.strip()
+    ):
+        errors.append(f"{rating}: requires rationale")
     return errors
 
 
@@ -2507,7 +2648,15 @@ def _validate_feature(payload: Any) -> list[str]:
     if not isinstance(payload, Mapping):
         return ["expected object"]
     errors = _missing_field_errors(payload, FEATURE_REQUIRED_FIELDS)
-    for field in ("feature_id", "name"):
+    for field in (
+        "feature_id",
+        "name",
+        "feature_type",
+        "domain",
+        "product_goal",
+        "business_object",
+        "observable_result",
+    ):
         error = _non_empty_string_error(payload, field)
         if error:
             errors.append(error)
@@ -2521,19 +2670,139 @@ def _validate_feature(payload: Any) -> list[str]:
         error = _type_error(payload, field, str)
         if error:
             errors.append(error)
-    for field in ("roles", "surfaces", "chain_coverage", "evidence_refs", "coverage_refs"):
+    if payload.get("state") not in FEATURE_STATES:
+        errors.append("state: expected a recognized feature state")
+    if payload.get("confidence") not in CONFIDENCE_LEVELS:
+        errors.append("confidence: expected High, Medium, or Low")
+    system_actor = payload.get("system_actor")
+    if system_actor is not None and (not isinstance(system_actor, str) or not system_actor):
+        errors.append("system_actor: expected non-empty string or null")
+    for field in (
+        "roles",
+        "surfaces",
+        "chain_coverage",
+        "availability_conditions",
+        "paths",
+        "interactions",
+        "data_state_effects",
+        "external_side_effects",
+        "evidence_groups",
+        "evidence_refs",
+        "contrary_evidence_refs",
+        "coverage_refs",
+        "unknowns",
+    ):
         error = _type_error(payload, field, list)
         if error:
             errors.append(error)
-    for field in ("roles", "surfaces", "evidence_refs", "coverage_refs"):
+    for field in (
+        "roles",
+        "surfaces",
+        "paths",
+        "evidence_refs",
+        "contrary_evidence_refs",
+        "coverage_refs",
+        "unknowns",
+    ):
         errors.extend(_array_item_type_errors(payload, field, str))
     error = _type_error(payload, "production_reachability", Mapping)
     if error:
         errors.append(error)
+    reachability = payload.get("production_reachability")
+    if isinstance(reachability, Mapping):
+        if reachability.get("status") not in {"REACHABLE", "UNREACHABLE", "UNKNOWN"}:
+            errors.append("production_reachability.status: expected REACHABLE, UNREACHABLE, or UNKNOWN")
+        refs = reachability.get("evidence_refs")
+        if not isinstance(refs, list) or not all(isinstance(item, str) and item for item in refs):
+            errors.append("production_reachability.evidence_refs: expected string array")
+        if reachability.get("status") == "REACHABLE" and not refs:
+            errors.append("production_reachability: REACHABLE requires evidence")
+    if isinstance(reachability, Mapping) and reachability.get("status") != "REACHABLE":
+        assessment = payload.get("dead_code_assessment")
+        if not isinstance(assessment, Mapping):
+            errors.append("dead_code_assessment: required when reachability is not established")
+        else:
+            if assessment.get("outcome") not in {"DEAD_CODE", "NOT_DEAD", "UNKNOWN"}:
+                errors.append("dead_code_assessment.outcome: expected a recognized outcome")
+            checks = assessment.get("checks")
+            required_checks = {
+                "production_callers",
+                "registration",
+                "exports",
+                "supported_builds",
+                "configuration",
+                "dynamic_loading",
+                "external_surfaces",
+            }
+            if not isinstance(checks, Mapping) or set(checks) != required_checks or not all(
+                isinstance(value, bool) for value in checks.values()
+            ):
+                errors.append("dead_code_assessment.checks: incomplete reachability search")
     chain_coverage = payload.get("chain_coverage")
     if isinstance(chain_coverage, list):
+        stages = [stage.get("stage") for stage in chain_coverage if isinstance(stage, Mapping)]
+        if stages != list(CHAIN_STAGES):
+            errors.append("chain_coverage: requires each canonical stage exactly once and in order")
         for index, stage in enumerate(chain_coverage):
             errors.extend(_prefixed(_validate_chain_stage(stage), f"chain_coverage[{index}]"))
+    for index, condition in enumerate(payload.get("availability_conditions", [])):
+        prefix = f"availability_conditions[{index}]"
+        if not isinstance(condition, Mapping):
+            errors.append(f"{prefix}: expected object")
+            continue
+        for field in ("dimension", "condition"):
+            if not isinstance(condition.get(field), str) or not condition.get(field):
+                errors.append(f"{prefix}.{field}: expected non-empty string")
+        if not isinstance(condition.get("supported"), bool):
+            errors.append(f"{prefix}.supported: expected boolean")
+        if not isinstance(condition.get("evidence_refs"), list):
+            errors.append(f"{prefix}.evidence_refs: expected array")
+    errors.extend(_array_item_type_errors(payload, "interactions", Mapping))
+    errors.extend(_array_item_type_errors(payload, "evidence_groups", Mapping))
+    return errors
+
+
+def _validate_task_contract(
+    task: Mapping[str, Any], session_id: Any, snapshot_id: Any
+) -> list[str]:
+    errors = _missing_field_errors(task, TASK_REQUIRED_FIELDS)
+    for field in (
+        "task_id",
+        "session_id",
+        "snapshot_id",
+        "protocol_version",
+        "task_type",
+        "creation_reason",
+        "priority",
+        "independence_group",
+        "business_domain",
+    ):
+        error = _non_empty_string_error(task, field)
+        if error:
+            errors.append(error)
+    if task.get("session_id") != session_id:
+        errors.append("session_id: does not match session")
+    if snapshot_id is not None and task.get("snapshot_id") != snapshot_id:
+        errors.append("snapshot_id: does not match session")
+    if task.get("protocol_version") != PROTOCOL_VERSION:
+        errors.append("protocol_version: does not match runtime")
+    if task.get("status") not in TASK_TRANSITIONS:
+        errors.append("status: unknown task status")
+    for field in TASK_ARRAY_FIELDS:
+        value = task.get(field)
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            errors.append(f"{field}: expected string array")
+    if not isinstance(task.get("permissions"), Mapping):
+        errors.append("permissions: expected object")
+    correction_count = task.get("correction_count")
+    if (
+        not isinstance(correction_count, int)
+        or isinstance(correction_count, bool)
+        or correction_count not in {0, 1}
+    ):
+        errors.append("correction_count: expected 0 or 1")
+    if not isinstance(task.get("invalidated"), bool):
+        errors.append("invalidated: expected boolean")
     return errors
 
 
@@ -2586,6 +2855,12 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
         for key, task in tasks.items():
             if not isinstance(task, Mapping):
                 continue
+            errors.extend(
+                _prefixed(
+                    _validate_task_contract(task, session_id, snapshot_id),
+                    f"task_registry.{key}",
+                )
+            )
             if task.get("task_id") != key:
                 errors.append(f"task_registry.{key}.task_id: does not match registry key")
             if task.get("session_id") not in {None, session_id}:
@@ -2594,6 +2869,15 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
                 errors.append(f"task_registry.{key}.snapshot_id: does not match session")
             if task.get("status") not in TASK_TRANSITIONS:
                 errors.append(f"task_registry.{key}.status: unknown task status")
+            correction_count = task.get("correction_count", 0)
+            if (
+                not isinstance(correction_count, int)
+                or isinstance(correction_count, bool)
+                or correction_count not in {0, 1}
+            ):
+                errors.append(f"task_registry.{key}.correction_count: expected 0 or 1")
+            if not isinstance(task.get("invalidated", False), bool):
+                errors.append(f"task_registry.{key}.invalidated: expected boolean")
             dependencies = task.get("decision_dependencies")
             if not isinstance(dependencies, list) or not all(
                 isinstance(item, str) for item in dependencies
@@ -2759,6 +3043,41 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
     return errors
 
 
+def _normalized_evidence_path(value: Any) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    normalized = value.replace("\\", "/").strip("/")
+    parts = normalized.split("/")
+    if not normalized or value.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", value):
+        return None
+    if any(part in {"", ".", ".."} for part in parts):
+        return None
+    return "/".join(parts)
+
+
+def _path_in_scopes(path: str, scopes: Sequence[str]) -> bool:
+    normalized = _normalized_evidence_path(path)
+    if normalized is None:
+        return False
+    for scope in scopes:
+        normalized_scope = _normalized_evidence_path(scope)
+        if normalized_scope is not None and (
+            normalized == normalized_scope or normalized.startswith(normalized_scope + "/")
+        ):
+            return True
+    return False
+
+
+def _valid_decision_ids(session: Mapping[str, Any]) -> set[str]:
+    return {
+        str(decision["decision_id"])
+        for decision in session.get("decisions", [])
+        if isinstance(decision, Mapping)
+        and decision.get("valid") is True
+        and isinstance(decision.get("decision_id"), str)
+    }
+
+
 def validate_packet(payload: Mapping[str, Any], session: Mapping[str, Any]) -> list[str]:
     if not isinstance(payload, Mapping):
         return ["packet: expected object"]
@@ -2770,15 +3089,20 @@ def validate_packet(payload: Mapping[str, Any], session: Mapping[str, Any]) -> l
         "conclusion",
         "suggested_state",
         "suggested_confidence",
+        "independence_group",
     ):
-        error = _type_error(payload, field, str)
+        error = _non_empty_string_error(payload, field)
         if error:
             errors.append(error)
+    if payload.get("suggested_state") not in FEATURE_STATES:
+        errors.append("suggested_state: expected a recognized non-final suggestion")
+    if payload.get("suggested_confidence") not in CONFIDENCE_LEVELS:
+        errors.append("suggested_confidence: expected High, Medium, or Low")
     for field in ("packet_id", "session_id", "snapshot_id", "task_id"):
         error = _non_empty_string_error(payload, field)
         if error:
             errors.append(error)
-    for field in (
+    array_fields = (
         "starting_evidence_refs",
         "new_evidence_refs",
         "processed_investigation_items",
@@ -2790,23 +3114,140 @@ def validate_packet(payload: Mapping[str, Any], session: Mapping[str, Any]) -> l
         "boundary_observations",
         "excluded_hypotheses",
         "remaining_unknowns",
-    ):
+        "primary_scope",
+        "authorized_lookup_scope",
+        "prohibited_scope",
+        "permissions",
+        "commands_observed",
+        "blinded_from_task_ids",
+    )
+    for field in array_fields:
         error = _type_error(payload, field, list)
         if error:
             errors.append(error)
+    for field in (
+        "primary_scope",
+        "authorized_lookup_scope",
+        "prohibited_scope",
+        "blinded_from_task_ids",
+    ):
+        errors.extend(_array_item_type_errors(payload, field, str))
     error = _type_error(payload, "coverage", Mapping)
     if error:
         errors.append(error)
+    declarations = payload.get("forbidden_action_declarations")
+    declaration_keys = {
+        "build",
+        "test",
+        "start_service",
+        "install_dependency",
+        "project_script",
+        "direct_user_contact",
+    }
+    if not isinstance(declarations, Mapping) or set(declarations) != declaration_keys:
+        errors.append("forbidden_action_declarations: requires the complete declaration set")
+    elif any(value is not False for value in declarations.values()):
+        errors.append("forbidden_action_declarations: every forbidden action must be false")
+
+    for field in ("session_id", "snapshot_id"):
+        if field in payload and field in session and payload[field] != session[field]:
+            errors.append(f"{field}: does not match session")
+    tasks = session.get("task_registry")
+    task = tasks.get(payload.get("task_id")) if isinstance(tasks, Mapping) else None
+    if not isinstance(task, Mapping):
+        errors.append("task_id: does not identify a current session task")
+        task = {}
+    elif task.get("invalidated") is True:
+        errors.append("task_id: task is invalidated; repartition with a new task_id")
+    elif task.get("status") not in {"SUBMITTED", "ACCEPTED"}:
+        errors.append("task_id: packet requires a SUBMITTED task")
+    for field in ("session_id", "snapshot_id"):
+        if task and payload.get(field) != task.get(field):
+            errors.append(f"{field}: does not match task identity")
+    for field in ("primary_scope", "authorized_lookup_scope", "prohibited_scope"):
+        if task and payload.get(field) != task.get(field):
+            errors.append(f"{field}: does not match the main-Agent assigned task scope")
+    if task and payload.get("independence_group") != task.get("independence_group"):
+        errors.append("independence_group: does not match task metadata")
+    if task and payload.get("blinded_from_task_ids") != task.get("blinded_from_task_ids"):
+        errors.append("blinded_from_task_ids: does not match task metadata")
+
+    authorized_scopes = [
+        *payload.get("primary_scope", []),
+        *payload.get("authorized_lookup_scope", []),
+    ] if all(isinstance(payload.get(field), list) for field in ("primary_scope", "authorized_lookup_scope")) else []
+    valid_decisions = _valid_decision_ids(session)
     for field in ("starting_evidence_refs", "new_evidence_refs"):
         references = payload.get(field)
         if isinstance(references, list):
             for index, reference in enumerate(references):
-                errors.extend(
-                    _prefixed(_validate_evidence_reference(reference), f"{field}[{index}]")
-                )
-    for field in ("session_id", "snapshot_id"):
-        if field in payload and field in session and payload[field] != session[field]:
-            errors.append(f"{field}: does not match session")
+                prefix = f"{field}[{index}]"
+                errors.extend(_prefixed(_validate_evidence_reference(reference), prefix))
+                if not isinstance(reference, Mapping):
+                    continue
+                path = reference.get("path")
+                if isinstance(path, str) and not _path_in_scopes(path, authorized_scopes):
+                    errors.append(f"{prefix}.path: outside authorized read scope")
+                if reference.get("external_source") is True:
+                    decision_id = reference.get("external_access_decision_id")
+                    if decision_id not in valid_decisions:
+                        errors.append(f"{prefix}: external access decision is not resolved and valid")
+                origin_task = reference.get("origin_task_id")
+                if origin_task in payload.get("blinded_from_task_ids", []):
+                    errors.append(f"{prefix}: blinded task evidence or conclusion was exposed")
+
+    permissions = payload.get("permissions")
+    task_permissions = task.get("permissions") if isinstance(task, Mapping) else None
+    if isinstance(permissions, list):
+        for index, permission in enumerate(permissions):
+            prefix = f"permissions[{index}]"
+            if not isinstance(permission, Mapping):
+                errors.append(f"{prefix}: expected object")
+                continue
+            permission_id = permission.get("permission_id")
+            source = task_permissions.get(permission_id) if isinstance(task_permissions, Mapping) else None
+            if not isinstance(source, Mapping) or source.get("status") != "RESOLVED":
+                errors.append(f"{prefix}: permission is not resolved by the main Agent")
+            elif permission.get("decision_id") != source.get("decision_id"):
+                errors.append(f"{prefix}.decision_id: does not match resolved permission")
+            elif permission.get("decision_id") not in valid_decisions:
+                errors.append(f"{prefix}.decision_id: does not identify a valid decision")
+
+    commands = payload.get("commands_observed")
+    if isinstance(commands, list):
+        for index, command in enumerate(commands):
+            prefix = f"commands_observed[{index}]"
+            if not isinstance(command, Mapping):
+                errors.append(f"{prefix}: expected object")
+                continue
+            if command.get("actor") == "subagent" and command.get("executed") is True and (
+                command.get("kind") in FORBIDDEN_SUBAGENT_ACTIONS
+            ):
+                errors.append(f"{prefix}: forbidden Subagent action {command.get('kind')}")
+            argv = command.get("argv")
+            if not isinstance(argv, list) or not all(isinstance(item, str) and item for item in argv):
+                errors.append(f"{prefix}.argv: expected string array")
+
+    referrals = payload.get("referrals")
+    referral_ids: set[str] = set()
+    if isinstance(referrals, list):
+        for index, referral in enumerate(referrals):
+            prefix = f"referrals[{index}]"
+            if not isinstance(referral, Mapping):
+                errors.append(f"{prefix}: expected object")
+                continue
+            referral_id = referral.get("referral_id")
+            if not isinstance(referral_id, str) or not referral_id:
+                errors.append(f"{prefix}.referral_id: expected non-empty string")
+            else:
+                referral_ids.add(referral_id)
+            if referral.get("classification") != "PENDING_MAIN":
+                errors.append(f"{prefix}.classification: only PENDING_MAIN may await main-Agent classification")
+    observations = payload.get("boundary_observations")
+    if isinstance(observations, list):
+        for index, observation in enumerate(observations):
+            if not isinstance(observation, Mapping) or observation.get("referral_id") not in referral_ids:
+                errors.append(f"boundary_observations[{index}]: boundary observation requires a referral")
     return errors
 
 
@@ -2867,11 +3308,40 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
             for index, feature in enumerate(features):
                 errors.extend(_prefixed(_validate_feature(feature), f"{field}[{index}]"))
     references = payload.get("canonical_evidence")
+    evidence_by_id: dict[str, Mapping[str, Any]] = {}
+    canonical_locations: dict[tuple[Any, ...], str] = {}
     if isinstance(references, list):
         for index, reference in enumerate(references):
             errors.extend(
                 _prefixed(_validate_evidence_reference(reference), f"canonical_evidence[{index}]")
             )
+            if not isinstance(reference, Mapping):
+                continue
+            evidence_id = reference.get("evidence_id")
+            if isinstance(evidence_id, str):
+                if evidence_id in evidence_by_id:
+                    errors.append(f"canonical_evidence[{index}].evidence_id: duplicate")
+                evidence_by_id[evidence_id] = reference
+            location = tuple(
+                reference.get(field)
+                for field in (
+                    "snapshot_id",
+                    "path",
+                    "symbol",
+                    "line_start",
+                    "line_end",
+                    "evidence_type",
+                )
+            )
+            previous = canonical_locations.get(location)
+            if previous is not None and previous != evidence_id:
+                errors.append(
+                    f"canonical_evidence[{index}]: duplicate canonical evidence location for {previous}"
+                )
+            elif isinstance(evidence_id, str):
+                canonical_locations[location] = evidence_id
+            if reference.get("snapshot_id") != session.get("snapshot_id"):
+                errors.append(f"canonical_evidence[{index}].snapshot_id: does not match session")
     packets = payload.get("accepted_packets")
     if isinstance(packets, list):
         for index, packet in enumerate(packets):
@@ -2879,6 +3349,292 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
     error = _type_error(payload, "coverage", Mapping)
     if error:
         errors.append(error)
+
+    def require_reverse(evidence_id: Any, claim_id: str, context: str) -> None:
+        reference = evidence_by_id.get(str(evidence_id))
+        if reference is None:
+            errors.append(f"{context}: unknown canonical evidence {evidence_id!r}")
+            return
+        claim_ids = reference.get("claim_ids")
+        if not isinstance(claim_ids, list) or claim_id not in claim_ids:
+            errors.append(f"{context}: canonical evidence lacks reverse link to {claim_id}")
+
+    roles = payload.get("roles")
+    role_ids: set[str] = set()
+    if isinstance(roles, list):
+        required_role_fields = {
+            "role_id",
+            "name",
+            "actor_type",
+            "responsibilities",
+            "goals",
+            "permissions",
+            "data_scope",
+            "accessible_domains",
+            "common_features",
+            "distinct_features",
+            "evidence_refs",
+            "placeholder",
+            "investigation_status",
+        }
+        for index, role in enumerate(roles):
+            if not isinstance(role, Mapping):
+                continue
+            prefix = f"roles[{index}]"
+            missing = required_role_fields.difference(role)
+            if missing:
+                errors.append(f"{prefix}: missing role fields: {', '.join(sorted(missing))}")
+            role_id = role.get("role_id")
+            if not isinstance(role_id, str) or not role_id:
+                errors.append(f"{prefix}.role_id: expected non-empty string")
+                continue
+            if role_id in role_ids:
+                errors.append(f"{prefix}.role_id: duplicate")
+            role_ids.add(role_id)
+            for evidence_id in role.get("evidence_refs", []):
+                require_reverse(evidence_id, f"role:{role_id}", f"{prefix}.evidence_refs")
+            if role.get("placeholder") is True and role.get("investigation_status") != "COMPLETE":
+                errors.append(f"{prefix}: placeholder role requires completed focused investigation")
+
+    all_feature_ids: dict[str, str] = {}
+    feature_by_id: dict[str, Mapping[str, Any]] = {}
+    for container in ("current_features", "non_current_functions"):
+        features = payload.get(container)
+        if not isinstance(features, list):
+            continue
+        for index, feature in enumerate(features):
+            if not isinstance(feature, Mapping):
+                continue
+            prefix = f"{container}[{index}]"
+            feature_id = feature.get("feature_id")
+            if not isinstance(feature_id, str) or not feature_id:
+                continue
+            if feature_id in all_feature_ids:
+                errors.append(
+                    f"{prefix}.feature_id: duplicate feature_id across primary container {all_feature_ids[feature_id]}"
+                )
+                errors.append(f"{prefix}: record occurs in more than one primary container")
+            all_feature_ids[feature_id] = container
+            feature_by_id[feature_id] = feature
+            feature_roles = feature.get("roles")
+            if isinstance(feature_roles, list):
+                for role_id in feature_roles:
+                    if role_id not in role_ids:
+                        errors.append(f"{prefix}.roles: unknown role {role_id!r}")
+                if not feature_roles and not feature.get("system_actor"):
+                    errors.append(f"{prefix}: requires a role or system actor")
+            reachability = feature.get("production_reachability")
+            reachability_status = (
+                reachability.get("status") if isinstance(reachability, Mapping) else None
+            )
+            state = feature.get("state")
+            confidence = feature.get("confidence")
+            if container == "current_features" and reachability_status != "REACHABLE":
+                errors.append(f"{prefix}: current primary container requires production reachability")
+            if container == "non_current_functions" and reachability_status == "REACHABLE":
+                errors.append(f"{prefix}: reachable code takes priority and belongs in current_features")
+            material_ratings = [
+                stage.get("rating")
+                for stage in feature.get("chain_coverage", [])
+                if isinstance(stage, Mapping)
+                and stage.get("material", True) is True
+                and isinstance(stage.get("rating"), str)
+            ]
+            if state == "Implemented" and any(
+                rating in {"MISSING", "UNKNOWN"} for rating in material_ratings
+            ):
+                errors.append(f"{prefix}: Implemented cannot have a material MISSING or UNKNOWN chain stage")
+            if state == "Partially implemented" and (
+                reachability_status != "REACHABLE" or "MISSING" not in material_ratings
+            ):
+                errors.append(
+                    f"{prefix}: Partially implemented requires reachability and a material MISSING stage"
+                )
+            if "UNKNOWN" in material_ratings:
+                if confidence == "High":
+                    errors.append(f"{prefix}: material UNKNOWN prevents High confidence")
+                research_complete = any(
+                    isinstance(item, Mapping)
+                    and item.get("item_type") == "deep-research"
+                    and item.get("status") == "COMPLETE"
+                    and feature_id in item.get("affected_feature_ids", [])
+                    for item in payload.get("investigation_items", [])
+                )
+                if not research_complete:
+                    errors.append(f"{prefix}: material UNKNOWN requires completed deep-research")
+            if reachability_status == "UNKNOWN" and confidence != "Low":
+                errors.append(f"{prefix}: unresolved dynamic reachability requires Low confidence")
+            for evidence_id in feature.get("evidence_refs", []):
+                require_reverse(evidence_id, feature_id, f"{prefix}.evidence_refs")
+            if isinstance(reachability, Mapping):
+                for evidence_id in reachability.get("evidence_refs", []):
+                    require_reverse(
+                        evidence_id, f"{feature_id}:reachability", f"{prefix}.production_reachability"
+                    )
+            for evidence_id in feature.get("contrary_evidence_refs", []):
+                require_reverse(evidence_id, f"{feature_id}:contrary", f"{prefix}.contrary_evidence_refs")
+            for stage in feature.get("chain_coverage", []):
+                if isinstance(stage, Mapping):
+                    claim_id = f"{feature_id}:chain:{stage.get('stage')}"
+                    for evidence_id in stage.get("evidence_refs", []):
+                        require_reverse(evidence_id, claim_id, f"{prefix}.chain_coverage")
+            groups = {
+                group.get("group_id"): group
+                for group in feature.get("evidence_groups", [])
+                if isinstance(group, Mapping) and isinstance(group.get("group_id"), str)
+            }
+            for group_id, group in groups.items():
+                claim_ids = group.get("claim_ids")
+                if not isinstance(claim_ids, list) or not claim_ids:
+                    errors.append(f"{prefix}.evidence_groups[{group_id}]: requires claim_ids")
+                    continue
+                for evidence_id in group.get("evidence_refs", []):
+                    for claim_id in claim_ids:
+                        if isinstance(claim_id, str):
+                            require_reverse(evidence_id, claim_id, f"{prefix}.evidence_groups[{group_id}]")
+            for interaction in feature.get("interactions", []):
+                if not isinstance(interaction, Mapping):
+                    continue
+                interaction_id = interaction.get("interaction_id")
+                claim_id = f"{feature_id}:interaction:{interaction_id}"
+                direct_refs = interaction.get("evidence_refs")
+                inherited = interaction.get("inherited_evidence_group_id")
+                independent = interaction.get("independent_claims")
+                if not isinstance(interaction_id, str) or not interaction_id:
+                    errors.append(f"{prefix}.interactions: interaction_id is required")
+                if not isinstance(direct_refs, list) or not isinstance(independent, list):
+                    errors.append(f"{prefix}.interactions[{interaction_id}]: malformed evidence fields")
+                    continue
+                if independent and not direct_refs:
+                    errors.append(
+                        f"{prefix}.interactions[{interaction_id}]: independent claim requires direct evidence"
+                    )
+                if not direct_refs and inherited not in groups:
+                    errors.append(
+                        f"{prefix}.interactions[{interaction_id}]: missing direct or hierarchical evidence"
+                    )
+                for evidence_id in direct_refs:
+                    require_reverse(evidence_id, claim_id, f"{prefix}.interactions[{interaction_id}]")
+
+    isolated = payload.get("isolated_evidence")
+    isolated_ids: set[str] = set()
+    if isinstance(isolated, list):
+        for index, item in enumerate(isolated):
+            if not isinstance(item, Mapping):
+                continue
+            primary_id = item.get("feature_id", item.get("item_id"))
+            if not isinstance(primary_id, str) or not primary_id:
+                errors.append(f"isolated_evidence[{index}]: requires item_id or feature_id")
+                continue
+            if primary_id in all_feature_ids or primary_id in isolated_ids:
+                errors.append(f"isolated_evidence[{index}]: record occurs in more than one primary container")
+            isolated_ids.add(primary_id)
+
+    surfaces = payload.get("surfaces")
+    surface_ids: set[str] = set()
+    surface_actual: dict[str, dict[str, int]] = {}
+    if isinstance(surfaces, list):
+        terminal_to_count = {
+            "CURRENT_FEATURE": "mapped",
+            "NON_CURRENT_FUNCTION": "mapped",
+            "ISOLATED_EVIDENCE": "isolated",
+            "EXCLUDED": "excluded",
+            "BLOCKED": "blocked",
+            "NOT_PRODUCT": "excluded",
+            "UNRESOLVED": "unresolved",
+        }
+        for index, surface in enumerate(surfaces):
+            if not isinstance(surface, Mapping):
+                continue
+            prefix = f"surfaces[{index}]"
+            surface_id = surface.get("surface_id")
+            surface_type = surface.get("surface_type")
+            terminal = surface.get("terminal_classification")
+            refs = surface.get("terminal_refs")
+            if not isinstance(surface_id, str) or not surface_id or surface_id in surface_ids:
+                errors.append(f"{prefix}.surface_id: expected unique non-empty string")
+            else:
+                surface_ids.add(surface_id)
+            if not isinstance(surface_type, str) or not surface_type:
+                errors.append(f"{prefix}.surface_type: expected non-empty string")
+                continue
+            if terminal not in SURFACE_TERMINALS:
+                errors.append(f"{prefix}.terminal_classification: unknown terminal")
+            if not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], str):
+                errors.append(f"{prefix}: requires exactly one terminal reference")
+            actual = surface_actual.setdefault(
+                surface_type,
+                {key: 0 for key in ("discovered", "scanned", "mapped", "isolated", "excluded", "blocked", "unresolved")},
+            )
+            actual["discovered"] += 1
+            actual["scanned"] += 1
+            count_key = terminal_to_count.get(str(terminal))
+            if count_key:
+                actual[count_key] += 1
+
+    blocked_actual: dict[str, int] = {}
+    items = payload.get("investigation_items")
+    if isinstance(items, list):
+        for index, item in enumerate(items):
+            if not isinstance(item, Mapping) or item.get("terminal_classification") != "BLOCKED":
+                continue
+            prefix = f"investigation_items[{index}].blocked"
+            blocked = item.get("blocked")
+            if not isinstance(blocked, Mapping):
+                errors.append(f"{prefix}: blocked item requires impact record")
+                continue
+            category = blocked.get("reason_category")
+            if category not in BLOCKED_REASON_CATEGORIES:
+                errors.append(f"{prefix}.reason_category: unknown blocked taxonomy")
+            else:
+                blocked_actual[str(category)] = blocked_actual.get(str(category), 0) + 1
+            for field in (
+                "affected_paths",
+                "affected_surfaces",
+                "roles",
+                "domains",
+                "affected_claim_ids",
+                "evidence_chain_ids",
+                "attempted_static_alternatives",
+                "supporting_ids",
+            ):
+                value = blocked.get(field)
+                if not isinstance(value, list) or not all(isinstance(entry, str) for entry in value):
+                    errors.append(f"{prefix}.{field}: expected string array")
+            if not isinstance(blocked.get("residual_impact"), str) or not blocked.get("residual_impact"):
+                errors.append(f"{prefix}.residual_impact: expected non-empty string")
+
+    reviews = payload.get("human_review_requests")
+    valid_decisions = _valid_decision_ids(session)
+    if isinstance(reviews, list):
+        for index, review in enumerate(reviews):
+            if not isinstance(review, Mapping):
+                continue
+            if review.get("blocking") is True and review.get("blocking_decision_id") not in valid_decisions:
+                errors.append(
+                    f"human_review_requests[{index}]: blocking decision must be explicit and valid"
+                )
+
+    coverage = payload.get("coverage")
+    if isinstance(coverage, Mapping):
+        expected_primary = {
+            "current": len(payload.get("current_features", [])),
+            "non_current": len(payload.get("non_current_functions", [])),
+            "isolated": len(payload.get("isolated_evidence", [])),
+        }
+        expected_primary["total"] = sum(expected_primary.values())
+        if coverage.get("primary_container_counts") != expected_primary:
+            errors.append("coverage.primary_container_counts: does not reconcile with three primary containers")
+        if coverage.get("feature_count") != (
+            expected_primary["current"] + expected_primary["non_current"]
+        ):
+            errors.append("coverage.feature_count: does not reconcile")
+        if coverage.get("evidence_count") != len(evidence_by_id):
+            errors.append("coverage.evidence_count: does not reconcile")
+        if coverage.get("surface_counts") != surface_actual:
+            errors.append("coverage.surface_counts: does not reconcile with surface terminals")
+        if coverage.get("blocked_counts") != blocked_actual:
+            errors.append("coverage.blocked_counts: does not reconcile with blocked taxonomy")
     return errors
 
 
@@ -2912,6 +3668,16 @@ def _run_self_test() -> None:
     session_definitions = session_schema["$defs"]
     if "permissions" not in session_definitions["task"].get("required", ()):
         raise ContractError("session task permissions acceptance domain does not match runtime")
+    if set(session_definitions["task"].get("required", ())) != set(TASK_REQUIRED_FIELDS):
+        raise ContractError("session task required fields do not match runtime")
+    if (
+        session_definitions["task"]
+        .get("properties", {})
+        .get("status", {})
+        .get("enum")
+        != list(TASK_TRANSITIONS)
+    ):
+        raise ContractError("session task lifecycle does not match runtime")
     if (
         session_definitions["permission"]
         .get("properties", {})
@@ -2942,6 +3708,24 @@ def _run_self_test() -> None:
         "feature",
     }:
         raise ContractError("graph schema definitions are incomplete")
+    graph_definitions = graph_schema["$defs"]
+    if set(graph_definitions["investigation_packet"].get("required", ())) != set(
+        PACKET_REQUIRED_FIELDS
+    ):
+        raise ContractError("packet schema required fields do not match runtime")
+    if set(graph_definitions["feature"].get("required", ())) != set(FEATURE_REQUIRED_FIELDS):
+        raise ContractError("feature schema required fields do not match runtime")
+    if set(graph_definitions["chain_stage"].get("required", ())) != set(
+        CHAIN_STAGE_REQUIRED_FIELDS
+    ):
+        raise ContractError("chain-stage schema required fields do not match runtime")
+    if set(
+        graph_definitions["chain_stage"]
+        .get("properties", {})
+        .get("rating", {})
+        .get("enum", ())
+    ) != CHAIN_STAGE_RATINGS:
+        raise ContractError("chain-stage ratings do not match runtime")
     with tempfile.TemporaryDirectory(prefix="feature-map-self-test-") as temporary_directory:
         temporary_root = Path(temporary_directory)
         target = temporary_root / "atomic.json"
@@ -3229,6 +4013,71 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "result": session_payload,
                     },
                     ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            return SUCCESS
+        if args.command == "validate-packet":
+            packet_payload = load_json(args.packet)
+            with session_lock(args.session_root):
+                session_payload = load_session(args.session_root)
+                packet_errors = validate_packet(packet_payload, session_payload)
+                registry = session_payload.get("task_registry")
+                task = (
+                    registry.get(packet_payload.get("task_id"))
+                    if isinstance(registry, Mapping)
+                    else None
+                )
+                if packet_errors:
+                    if isinstance(task, MutableMapping) and task.get("status") == "SUBMITTED":
+                        correction_count = task.get("correction_count", 0)
+                        if correction_count == 0:
+                            task["correction_count"] = 1
+                            task["status"] = "CORRECTION_REQUESTED"
+                        else:
+                            task["status"] = "BLOCKED"
+                            task["blocked_reason"] = "SECOND_INVALID_PACKET"
+                        task["last_packet_errors"] = packet_errors
+                        task["updated_at"] = _utc_now()
+                        _touch_session(session_payload)
+                        append_checkpoint(args.session_root, session_payload)
+                        save_session(args.session_root, session_payload)
+                    raise ContractError("; ".join(packet_errors))
+                if not isinstance(task, MutableMapping) or task.get("status") != "SUBMITTED":
+                    raise PrerequisiteError("packet acceptance requires a SUBMITTED task")
+                task["status"] = "ACCEPTED"
+                task["accepted_packet_id"] = packet_payload["packet_id"]
+                task["accepted_packet_digest"] = _canonical_digest(packet_payload)
+                task["updated_at"] = _utc_now()
+                _touch_session(session_payload)
+                append_checkpoint(args.session_root, session_payload)
+                save_session(args.session_root, session_payload)
+            print(
+                json.dumps(
+                    {
+                        "command": args.command,
+                        "status": "PASS",
+                        "packet_id": packet_payload["packet_id"],
+                        "task_id": packet_payload["task_id"],
+                    },
+                    sort_keys=True,
+                )
+            )
+            return SUCCESS
+        if args.command == "validate-graph":
+            graph_payload = load_json(args.graph)
+            with session_lock(args.session_root):
+                session_payload = load_session(args.session_root)
+                graph_errors = validate_graph(graph_payload, session_payload)
+            if graph_errors:
+                raise ContractError("; ".join(graph_errors))
+            print(
+                json.dumps(
+                    {
+                        "command": args.command,
+                        "status": "PASS",
+                        "artifact_revision": graph_payload["metadata"]["artifact_revision"],
+                    },
                     sort_keys=True,
                 )
             )

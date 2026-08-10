@@ -156,26 +156,54 @@
     },
     "task": {
       "type": "object",
-      "required": ["task_id", "status", "decision_dependencies", "permissions"],
+      "required": [
+        "task_id", "session_id", "snapshot_id", "protocol_version", "status",
+        "task_type", "creation_reason", "priority", "independence_group",
+        "blinded_from_task_ids", "business_domain", "business_objects", "target_roles",
+        "assigned_investigation_item_ids", "assigned_product_surfaces",
+        "relevant_states_entities", "channels", "neighboring_domain_interfaces",
+        "explicit_exclusions", "primary_scope", "authorized_lookup_scope",
+        "prohibited_scope", "permissions", "decision_dependencies", "correction_count",
+        "invalidated"
+      ],
       "properties": {
         "task_id": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "snapshot_id": {"type": "string", "minLength": 1},
+        "protocol_version": {"const": "1.0"},
         "status": {
           "enum": [
             "PLANNED",
-            "QUEUED",
+            "READY",
             "RUNNING",
             "WAITING_PERMISSION",
             "SUBMITTED",
-            "REVISION_REQUESTED",
-            "SCHEMA_VALID",
+            "CORRECTION_REQUESTED",
+            "REFERRED",
             "ACCEPTED",
-            "MERGED",
-            "REPLAN_REQUIRED",
-            "STALE",
-            "FAILED"
+            "BLOCKED"
           ]
         },
+        "task_type": {"type": "string", "minLength": 1},
+        "creation_reason": {"type": "string", "minLength": 1},
+        "priority": {"type": "string", "minLength": 1},
+        "independence_group": {"type": "string", "minLength": 1},
+        "blinded_from_task_ids": {"type": "array", "items": {"type": "string"}},
+        "business_domain": {"type": "string", "minLength": 1},
+        "business_objects": {"type": "array", "items": {"type": "string"}},
+        "target_roles": {"type": "array", "items": {"type": "string"}},
+        "assigned_investigation_item_ids": {"type": "array", "items": {"type": "string"}},
+        "assigned_product_surfaces": {"type": "array", "items": {"type": "string"}},
+        "relevant_states_entities": {"type": "array", "items": {"type": "string"}},
+        "channels": {"type": "array", "items": {"type": "string"}},
+        "neighboring_domain_interfaces": {"type": "array", "items": {"type": "string"}},
+        "explicit_exclusions": {"type": "array", "items": {"type": "string"}},
+        "primary_scope": {"type": "array", "items": {"type": "string"}},
+        "authorized_lookup_scope": {"type": "array", "items": {"type": "string"}},
+        "prohibited_scope": {"type": "array", "items": {"type": "string"}},
         "decision_dependencies": {"type": "array", "items": {"type": "string"}},
+        "correction_count": {"type": "integer", "minimum": 0, "maximum": 1},
+        "invalidated": {"type": "boolean"},
         "permissions": {
           "type": "object",
           "additionalProperties": {"$ref": "#/$defs/permission"}
