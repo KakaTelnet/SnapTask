@@ -262,7 +262,7 @@ class CliSchemaContract(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(completed.returncode, 2)
-        self.assertEqual(completed.stdout, "")
+        self.assertEqual(json.loads(completed.stdout)["status"], "INVALID_INPUT")
         self.assertIn("malformed JSON", completed.stderr)
 
     def test_CliSchema_non_object_json_cli_is_invalid_input(self) -> None:
@@ -276,7 +276,7 @@ class CliSchemaContract(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(completed.returncode, 2)
-        self.assertEqual(completed.stdout, "")
+        self.assertEqual(json.loads(completed.stdout)["status"], "INVALID_INPUT")
         self.assertIn("JSON object", completed.stderr)
 
     def test_CliSchema_blocked_commands_emit_one_stable_json_object(self) -> None:
@@ -723,10 +723,14 @@ class AddressSnapshotInventoryContract(unittest.TestCase):
             ("git", "clone", "--no-checkout", "https://example.invalid/repo.git"): "remote-read",
             ("git", "clone", "-c", "credential.helper=!print-secret", "https://example.invalid/repo.git"): "forbidden",
             ("git", "clone", "https://user:secret@example.invalid/repo.git"): "forbidden",
-            ("git", "fetch", "origin", "main"): "remote-read",
+            ("git", "fetch", "origin", "main"): "forbidden",
             ("git", "status", "--porcelain=v1"): "local-read",
             ("git", "rev-parse", "HEAD"): "local-read",
-            ("git", "checkout", "--detach", "abc123"): "local-read",
+            ("git", "checkout", "--detach", "abc123"): "forbidden",
+            ("git", "diff", "--output=stolen", "HEAD"): "forbidden",
+            ("git", "diff", "--ext-diff", "HEAD"): "forbidden",
+            ("git", "diff", "--textconv", "HEAD"): "forbidden",
+            ("git", "cat-file", "--filters", "HEAD:file"): "forbidden",
             ("git", "push", "origin", "main"): "forbidden",
             ("git", "branch", "-D", "main"): "forbidden",
             ("git", "tag", "-d", "v1"): "forbidden",
@@ -848,16 +852,29 @@ class AddressSnapshotInventoryContract(unittest.TestCase):
                 encoding="utf-8",
             )
             (clone / ".gitattributes").write_text("assets/*.bin filter=lfs diff=lfs merge=lfs -text\n", encoding="utf-8")
+            (clone / "assets").mkdir()
+            (clone / "assets" / "report.bin").write_text(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 1\n",
+                encoding="utf-8",
+            )
             session = root / "session"
             session.mkdir()
             output = root / "maps"
             output.mkdir()
             snapshot = tool.create_snapshot(self.local_request(clone, session, output))
             self.assertTrue(snapshot["shallow"])
-            self.assertEqual(snapshot["submodules"]["declared"], ["vendor/missing"])
-            self.assertEqual(snapshot["submodules"]["available"], [])
+            self.assertEqual(snapshot["submodules"][0]["path"], "vendor/missing")
+            self.assertFalse(snapshot["submodules"][0]["initialized"])
+            self.assertIsNone(snapshot["submodules"][0]["actual_commit"])
+            self.assertFalse(snapshot["submodules"][0]["matches_target"])
             self.assertTrue(snapshot["lfs"]["required"])
-            self.assertIsInstance(snapshot["lfs"]["available"], bool)
+            self.assertIsInstance(snapshot["lfs"]["tool_available"], bool)
+            self.assertEqual(snapshot["lfs"]["content_state"], "missing-or-pointer")
+            self.assertEqual(snapshot["lfs"]["pointer_files"], ["assets/report.bin"])
+            (clone / "assets" / "report.bin").write_bytes(b"hydrated\x00content")
+            hydrated = tool.create_snapshot(self.local_request(clone, session, output))
+            self.assertEqual(hydrated["lfs"]["content_state"], "hydrated")
+            self.assertEqual(hydrated["lfs"]["hydrated_files"], ["assets/report.bin"])
 
     def test_AddressSnapshotInventory_non_git_snapshot_records_manifest_and_drift(self) -> None:
         tool = load_tool()
@@ -885,6 +902,7 @@ class AddressSnapshotInventoryContract(unittest.TestCase):
             root = Path(temp_dir)
             clone = root / "clone"
             create_git_repository(clone)
+            run_git(clone, "remote", "add", "origin", "https://example.invalid/private/repo.git")
             session = root / "session"
             session.mkdir()
             output = root / "maps"
@@ -905,12 +923,13 @@ class AddressSnapshotInventoryContract(unittest.TestCase):
                 **request,
                 "remote_access_check": {
                     "argv": ["git", "ls-remote", "https://example.invalid/private/repo.git", "HEAD"],
+                    "source": "https://example.invalid/private/repo.git",
+                    "requested_ref": None,
                     "exit_code": 0,
                     "resolved_commit": commit,
                 },
             }
-            with mock.patch.object(tool.subprocess, "run", side_effect=AssertionError("network forbidden")):
-                result = tool.doctor_request(checked)
+            result = tool.doctor_request(checked)
             self.assertEqual(result["remote_access_check"]["resolved_commit"], commit)
             self.assertNotIn("secret", json.dumps(result))
             snapshot = tool.create_snapshot(checked)
@@ -961,8 +980,8 @@ class AddressSnapshotInventoryContract(unittest.TestCase):
             request_payload = self.local_request(project, session, output)
             request = root / "request.json"
             request.write_text(json.dumps(request_payload), encoding="utf-8")
-            snapshot_path = root / "snapshot.json"
-            inventory_path = root / "inventory.json"
+            snapshot_path = session / "snapshot.json"
+            inventory_path = session / "inventory.json"
 
             doctor = subprocess.run(
                 [sys.executable, str(TOOL_PATH), "doctor", "--request", str(request)],
@@ -992,14 +1011,177 @@ class AddressSnapshotInventoryContract(unittest.TestCase):
 
             (project / "app.py").write_text("print('drift')\n", encoding="utf-8")
             drift = subprocess.run(
-                [sys.executable, str(TOOL_PATH), "inventory", "--analysis-root", str(project), "--snapshot", str(snapshot_path), "--output", str(root / "drift.json")],
+                [sys.executable, str(TOOL_PATH), "inventory", "--analysis-root", str(project), "--snapshot", str(snapshot_path), "--output", str(session / "drift.json")],
                 check=False,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(drift.returncode, 4)
             self.assertEqual(json.loads(drift.stdout)["status"], "SNAPSHOT_DRIFT")
-            self.assertFalse((root / "drift.json").exists())
+            self.assertFalse((session / "drift.json").exists())
+
+
+class SnapshotBoundaryHardeningContract(unittest.TestCase):
+    def local_request(self, project: Path, session: Path, output_target: Path) -> dict[str, object]:
+        return AddressSnapshotInventoryContract.local_request(
+            self, project, session, output_target
+        )
+
+    def test_SnapshotBoundary_git_context_and_local_identity_are_fail_closed(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            create_git_repository(project)
+            run_git(project, "remote", "add", "origin", "https://example.invalid/org/repo.git")
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            request = self.local_request(project, session, output)
+            with self.assertRaisesRegex(tool.ContractError, "project_source.*analysis_root"):
+                tool.normalize_addresses({**request, "analysis_root": str(root)})
+            self.assertEqual(
+                tool.validate_git_command_context(
+                    ["git", "fetch", "origin", "main"],
+                    project,
+                    temporary_clone=False,
+                ),
+                "forbidden",
+            )
+            self.assertEqual(
+                tool.validate_git_command_context(
+                    ["git", "checkout", "--detach", "a" * 40],
+                    project,
+                    temporary_clone=True,
+                ),
+                "local-read",
+            )
+
+    def test_SnapshotBoundary_remote_record_origin_ref_and_commit_are_bound(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            clone = root / "clone"
+            commit = create_git_repository(clone)
+            source = "https://example.invalid/org/repo.git"
+            run_git(clone, "remote", "add", "origin", source)
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            request = {
+                **self.local_request(clone, session, output),
+                "source_kind": "git",
+                "project_source": source,
+                "temporary_analysis_root": True,
+                "requested_ref": "main",
+                "remote_access_check": {
+                    "argv": ["git", "ls-remote", source, "main"],
+                    "source": source,
+                    "requested_ref": "main",
+                    "exit_code": 0,
+                    "resolved_commit": commit,
+                },
+            }
+            self.assertEqual(tool.doctor_request(request)["remote_access_check"]["resolved_commit"], commit)
+            for field, value in (("source", "https://example.invalid/other.git"), ("requested_ref", "other")):
+                broken = {**request, "remote_access_check": {**request["remote_access_check"], field: value}}
+                with self.subTest(field=field), self.assertRaises(tool.ContractError):
+                    tool.doctor_request(broken)
+
+    def test_SnapshotBoundary_snapshot_keeps_addresses_and_outputs_stay_in_session(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            project.mkdir()
+            (project / "a.txt").write_text("a", encoding="utf-8")
+            session = root / "session"
+            session.mkdir()
+            output = root / "final.md"
+            request = self.local_request(project, session, output)
+            snapshot = tool.create_snapshot(request)
+            for field in ("project_source", "analysis_root", "session_root", "output_path", "evidence_base"):
+                self.assertIn(field, snapshot)
+            request_path = root / "request.json"
+            request_path.write_text(json.dumps(request), encoding="utf-8")
+            for forbidden in (root / "snapshot.json", project / "snapshot.json", output):
+                completed = subprocess.run(
+                    [sys.executable, str(TOOL_PATH), "snapshot", "--request", str(request_path), "--output", str(forbidden)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(completed.returncode, 2)
+
+    def test_SnapshotBoundary_output_contract_rejects_non_markdown_and_conflicts(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            project.mkdir()
+            session = root / "session"
+            session.mkdir()
+            with self.assertRaisesRegex(tool.ContractError, "Markdown"):
+                tool.normalize_addresses(self.local_request(project, session, root / "map.txt"))
+            with self.assertRaisesRegex(tool.ContractError, "Markdown"):
+                tool.normalize_addresses({
+                    **self.local_request(project, session, root),
+                    "output_path": str(root / "map.txt"),
+                })
+            named = root / "named.md"
+            with self.assertRaisesRegex(tool.ContractError, "conflict"):
+                tool.normalize_addresses({
+                    **self.local_request(project, session, named),
+                    "output_path": str(root / "other.md"),
+                })
+
+    def test_SnapshotBoundary_git_identity_drift_catches_same_tree_commit(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            repository = root / "repo"
+            create_git_repository(repository)
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            snapshot = tool.create_snapshot(self.local_request(repository, session, output))
+            run_git(repository, "commit", "--allow-empty", "-m", "identity drift")
+            with self.assertRaises(tool.SnapshotDriftError):
+                tool.build_inventory(repository, snapshot)
+
+    def test_SnapshotBoundary_credentials_cover_scp_and_token_queries(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            clone = root / "clone"
+            clone.mkdir()
+            session = root / "session"
+            session.mkdir()
+            output = root / "maps"
+            output.mkdir()
+            for source in (
+                "user@example.invalid:org/repo.git",
+                "git@example.invalid:org/repo.git?token=secret",
+                "https://example.invalid/org/repo.git?access_token=secret",
+                "https://example.invalid/org/repo.git?x=1&token=secret",
+            ):
+                request = {**self.local_request(clone, session, output), "source_kind": "git", "project_source": source, "temporary_analysis_root": True}
+                with self.subTest(source=source), self.assertRaisesRegex(tool.ContractError, "credential"):
+                    tool.normalize_addresses(request)
+
+    def test_SnapshotBoundary_all_invalid_cli_results_are_machine_readable(self) -> None:
+        completed = subprocess.run(
+            [sys.executable, str(TOOL_PATH), "doctor"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 2)
+        self.assertEqual(json.loads(completed.stdout), {"command": "doctor", "status": "INVALID_INPUT"})
+        self.assertIn("required", completed.stderr)
 
 
 if __name__ == "__main__":

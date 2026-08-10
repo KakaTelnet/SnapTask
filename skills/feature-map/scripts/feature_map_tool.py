@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import configparser
 import fnmatch
 import hashlib
 import json
@@ -341,6 +342,8 @@ def _looks_like_git_url(value: str) -> bool:
 
 
 def _credential_bearing_git_url(value: str) -> bool:
+    if "?" in value:
+        return True
     parsed = urlsplit(value)
     if parsed.scheme and parsed.netloc:
         if parsed.password is not None:
@@ -448,6 +451,8 @@ def normalize_addresses(request: Mapping[str, Any]) -> dict[str, Any]:
 
     analysis_root = _absolute_path(request.get("analysis_root"), "analysis_root")
     session_root = _absolute_path(request.get("session_root"), "session_root")
+    if source_kind == "local" and Path(project_source) != analysis_root:
+        raise ContractError("local project_source must equal analysis_root")
     evidence_base = _absolute_path(
         request.get("evidence_base", request.get("analysis_root")),
         "evidence_base",
@@ -468,7 +473,11 @@ def normalize_addresses(request: Mapping[str, Any]) -> dict[str, Any]:
         "output_target",
     )
     user_named = target.suffix.lower() == ".md" and not target.is_dir()
+    if not target.is_dir() and target.suffix.lower() != ".md":
+        raise ContractError("output file must be Markdown with a .md suffix")
     if user_named:
+        if output_path_value is not None and _absolute_path(output_path_value, "output_path") != target:
+            raise ContractError("output_target file and output_path conflict")
         if not target.parent.is_dir():
             raise ContractError(f"output parent does not exist: {target.parent}")
         if target.exists():
@@ -479,6 +488,8 @@ def normalize_addresses(request: Mapping[str, Any]) -> dict[str, Any]:
             raise ContractError(f"output target is not an existing directory or .md file: {target}")
         if output_path_value is not None:
             specified = _absolute_path(output_path_value, "output_path")
+            if specified.suffix.lower() != ".md":
+                raise ContractError("output_path must be Markdown with a .md suffix")
             if specified.parent != target:
                 raise ContractError("output_path must be inside output_target directory")
             output_path = specified if not specified.exists() else _advance_generated_output(specified)
@@ -492,6 +503,16 @@ def normalize_addresses(request: Mapping[str, Any]) -> dict[str, Any]:
         output_path == analysis_root or _is_within(output_path, analysis_root)
     ):
         raise ContractError("output_path must not be inside temporary remote analysis_root")
+    if source_kind == "git":
+        if request.get("temporary_analysis_root") is not True or not (analysis_root / ".git").exists():
+            raise ContractError("Git analysis_root must be a validated isolated Git worktree")
+        if not _git(
+            analysis_root, "rev-parse", "--is-inside-work-tree", allow_failure=True
+        ):
+            raise ContractError("Git analysis_root is not a valid Git worktree")
+        origin = _read_git_origin(analysis_root)
+        if origin is None or redact_git_source(origin) != project_source:
+            raise ContractError("Git analysis_root origin does not match project_source")
 
     return {
         "project_source": project_source,
@@ -512,7 +533,7 @@ def classify_git_command(
     if Path(arguments[0]).name.lower() not in {"git", "git.exe"} or len(arguments) < 2:
         return "forbidden"
     command = arguments[1]
-    if command in {"ls-remote", "clone", "fetch"}:
+    if command in {"ls-remote", "clone"}:
         forbidden_options = {"--upload-pack", "--receive-pack", "-u", "--exec"}
         lowered = [argument.lower() for argument in arguments[2:]]
         if any(
@@ -530,18 +551,25 @@ def classify_git_command(
             for argument in arguments[2:]
         ):
             return "forbidden"
+        if command == "ls-remote" and len(arguments) not in {3, 4}:
+            return "forbidden"
+        if command == "clone" and not (3 <= len(arguments) <= 6):
+            return "forbidden"
         return "remote-read"
-    if command in {
-        "status",
-        "rev-parse",
-        "symbolic-ref",
-        "show-ref",
-        "describe",
-        "log",
-        "diff",
-        "ls-files",
-        "cat-file",
-    }:
+    if command == "status" and all(
+        item in {"--porcelain=v1", "--untracked-files=all", "--short", "--branch"}
+        for item in arguments[2:]
+    ):
+        return "local-read"
+    if command == "rev-parse" and len(arguments) == 3 and (
+        arguments[2] in {"HEAD", "--is-inside-work-tree", "--is-shallow-repository"}
+        or arguments[2].endswith("^{commit}")
+        or arguments[2].startswith("HEAD:")
+    ):
+        return "local-read"
+    if command == "symbolic-ref" and arguments[2:] == ["--quiet", "--short", "HEAD"]:
+        return "local-read"
+    if command == "show-ref" and len(arguments) == 4 and arguments[2] == "--verify" and arguments[3].startswith(("refs/heads/", "refs/tags/")):
         return "local-read"
     if command == "submodule" and len(arguments) >= 3 and arguments[2] in {"status", "summary"}:
         return "local-read"
@@ -549,9 +577,40 @@ def classify_git_command(
         return "local-read"
     if command == "tag" and len(arguments) >= 3 and arguments[2] == "--points-at":
         return "local-read"
-    if command in {"checkout", "switch"} and "--detach" in arguments[2:]:
-        return "local-read"
     return "forbidden"
+
+
+def _read_git_origin(root: Path) -> str | None:
+    git_entry = root / ".git"
+    git_dir = git_entry
+    if git_entry.is_file():
+        text = git_entry.read_text(encoding="utf-8", errors="replace").strip()
+        if not text.startswith("gitdir:"):
+            return None
+        git_dir = (root / text.split(":", 1)[1].strip()).resolve()
+    config = configparser.ConfigParser()
+    try:
+        config.read(git_dir / "config", encoding="utf-8")
+        return config.get('remote "origin"', "url", fallback=None)
+    except (OSError, configparser.Error):
+        return None
+
+
+def validate_git_command_context(
+    argv: Sequence[str], root: Path, *, temporary_clone: bool
+) -> Literal["remote-read", "local-read", "forbidden"]:
+    if (
+        not temporary_clone
+        or not (Path(root) / ".git").exists()
+        or _read_git_origin(Path(root)) is None
+    ):
+        return "forbidden"
+    arguments = [str(item) for item in argv]
+    if len(arguments) >= 2 and arguments[1] == "fetch":
+        return "remote-read" if len(arguments) in {3, 4} and arguments[2] == "origin" else "forbidden"
+    if len(arguments) == 4 and arguments[1:3] == ["checkout", "--detach"]:
+        return "local-read" if re.fullmatch(r"[0-9a-fA-F]{40,64}", arguments[3]) else "forbidden"
+    return classify_git_command(arguments)
 
 
 def _excluded(relative_path: Path, exclusions: Sequence[str]) -> bool:
@@ -708,6 +767,67 @@ def _lfs_required(root: Path) -> bool:
     return False
 
 
+def _submodule_state(root: Path) -> list[dict[str, Any]]:
+    states: list[dict[str, Any]] = []
+    for path in _declared_submodules(root):
+        target = _git(root, "rev-parse", f"HEAD:{path}", allow_failure=True)
+        actual = _git(root / path, "rev-parse", "HEAD", allow_failure=True) if (root / path / ".git").exists() else ""
+        states.append(
+            {
+                "path": path,
+                "target_commit": target or None,
+                "actual_commit": actual or None,
+                "initialized": bool(actual),
+                "matches_target": bool(actual and target and actual == target),
+            }
+        )
+    return states
+
+
+def _lfs_state(root: Path) -> dict[str, Any]:
+    required = _lfs_required(root)
+    pointers: list[str] = []
+    hydrated: list[str] = []
+    patterns: list[str] = []
+    if required:
+        for attributes in root.rglob(".gitattributes"):
+            try:
+                for line in attributes.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if "filter=lfs" in line and line.strip() and not line.lstrip().startswith("#"):
+                        patterns.append(line.split()[0])
+            except OSError:
+                continue
+        for path in root.rglob("*"):
+            if not path.is_file() or ".git" in path.parts or path.name == ".gitattributes":
+                continue
+            try:
+                prefix = path.read_bytes()[:256]
+            except OSError:
+                continue
+            relative = path.relative_to(root).as_posix()
+            if not any(fnmatch.fnmatch(relative, pattern) for pattern in patterns):
+                continue
+            if prefix.startswith(b"version https://git-lfs.github.com/spec/v1"):
+                pointers.append(relative)
+            else:
+                hydrated.append(relative)
+    if not required:
+        content_state = "not-required"
+    elif pointers:
+        content_state = "missing-or-pointer"
+    elif hydrated:
+        content_state = "hydrated"
+    else:
+        content_state = "missing-or-pointer"
+    return {
+        "required": required,
+        "tool_available": shutil.which("git-lfs") is not None,
+        "pointer_files": sorted(pointers),
+        "hydrated_files": sorted(hydrated),
+        "content_state": content_state,
+    }
+
+
 def _snapshot_id(identity: Mapping[str, Any]) -> str:
     encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return "snapshot-" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -726,12 +846,16 @@ def create_snapshot(request: Mapping[str, Any]) -> dict[str, Any]:
     is_git = (root / ".git").exists() and bool(
         _git(root, "rev-parse", "--is-inside-work-tree", allow_failure=True)
     )
+    if request.get("source_kind") == "git" and not is_git:
+        raise ContractError("Git URL analysis_root cannot degrade to a non-Git snapshot")
     common = {
         "schema_version": SCHEMA_VERSION,
         "protocol_version": PROTOCOL_VERSION,
         "project_source": addresses["project_source"],
         "analysis_root": addresses["analysis_root"],
         "evidence_base": addresses["evidence_base"],
+        "session_root": addresses["session_root"],
+        "output_path": addresses["output_path"],
         "exclusions": exclusions,
         "manifest": manifest,
         "manifest_digest": manifest["digest"],
@@ -741,10 +865,8 @@ def create_snapshot(request: Mapping[str, Any]) -> dict[str, Any]:
         if remote_record is not None and remote_record["resolved_commit"] != commit_id.lower():
             raise ContractError("remote_access_check resolved commit does not match analyzed HEAD")
         resolved_ref = _git_ref_identity(root, request.get("requested_ref"), commit_id)
-        declared = _declared_submodules(root)
-        available = sorted(
-            path for path in declared if (root / path).is_dir() and (root / path / ".git").exists()
-        )
+        submodules = _submodule_state(root)
+        lfs = _lfs_state(root)
         identity = {
             "kind": "git",
             "source": addresses["project_source"],
@@ -752,6 +874,8 @@ def create_snapshot(request: Mapping[str, Any]) -> dict[str, Any]:
             "resolved_ref": resolved_ref,
             "dirty": bool(_git(root, "status", "--porcelain=v1", "--untracked-files=all")),
             "shallow": _git(root, "rev-parse", "--is-shallow-repository") == "true",
+            "submodules": submodules,
+            "lfs": lfs,
             "manifest_digest": manifest["digest"],
         }
         return {
@@ -760,15 +884,8 @@ def create_snapshot(request: Mapping[str, Any]) -> dict[str, Any]:
             "snapshot_id": _snapshot_id(identity),
             "requested_ref": request.get("requested_ref"),
             "uncommitted_files_included": True,
-            "submodules": {
-                "declared": declared,
-                "available": available,
-                "missing": sorted(set(declared) - set(available)),
-            },
-            "lfs": {
-                "required": _lfs_required(root),
-                "available": shutil.which("git-lfs") is not None,
-            },
+            "submodules": submodules,
+            "lfs": lfs,
             "stable_at_start": True,
         }
     identity = {
@@ -792,6 +909,30 @@ def build_inventory(root: Path, snapshot: Mapping[str, Any]) -> dict[str, Any]:
     analysis_root = Path(root).resolve()
     if str(analysis_root) != snapshot.get("analysis_root"):
         raise ContractError("inventory analysis_root does not match snapshot")
+    if snapshot.get("kind") == "git":
+        commit_id = _git(analysis_root, "rev-parse", "HEAD")
+        current = {
+            "commit_id": commit_id,
+            "resolved_ref": _git_ref_identity(
+                analysis_root, snapshot.get("requested_ref"), commit_id
+            ),
+            "dirty": bool(
+                _git(
+                    analysis_root,
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=all",
+                )
+            ),
+            "shallow": _git(
+                analysis_root, "rev-parse", "--is-shallow-repository"
+            )
+            == "true",
+            "submodules": _submodule_state(analysis_root),
+            "lfs": _lfs_state(analysis_root),
+        }
+        if any(snapshot.get(field) != value for field, value in current.items()):
+            raise SnapshotDriftError("Git snapshot identity changed before inventory")
     exclusions = snapshot.get("exclusions", [])
     if not isinstance(exclusions, list):
         raise ContractError("snapshot exclusions are invalid")
@@ -865,7 +1006,24 @@ def _validate_remote_access_check(request: Mapping[str, Any]) -> dict[str, Any]:
     commit = record.get("resolved_commit")
     if not isinstance(commit, str) or re.fullmatch(r"[0-9a-fA-F]{40,64}", commit) is None:
         raise ContractError("remote_access_check.resolved_commit is invalid")
-    return {"argv": sanitized_argv, "exit_code": exit_code, "resolved_commit": commit.lower()}
+    expected_source = redact_git_source(str(request.get("project_source", "")))
+    record_source = record.get("source")
+    if not isinstance(record_source, str) or redact_git_source(record_source) != expected_source:
+        raise ContractError("remote_access_check source does not match project_source")
+    if record.get("requested_ref") != request.get("requested_ref"):
+        raise ContractError("remote_access_check requested_ref does not match request")
+    if expected_source not in sanitized_argv:
+        raise ContractError("remote_access_check argv is not bound to project_source")
+    expected_ref = request.get("requested_ref") or "HEAD"
+    if sanitized_argv[1] == "ls-remote" and expected_ref not in sanitized_argv[3:]:
+        raise ContractError("remote_access_check argv is not bound to requested_ref")
+    return {
+        "argv": sanitized_argv,
+        "source": expected_source,
+        "requested_ref": request.get("requested_ref"),
+        "exit_code": exit_code,
+        "resolved_commit": commit.lower(),
+    }
 
 
 def doctor_request(request: Mapping[str, Any]) -> dict[str, Any]:
@@ -1231,14 +1389,54 @@ def _run_self_test() -> None:
     }:
         raise ContractError("graph schema definitions are incomplete")
     with tempfile.TemporaryDirectory(prefix="feature-map-self-test-") as temporary_directory:
-        target = Path(temporary_directory) / "atomic.json"
+        temporary_root = Path(temporary_directory)
+        target = temporary_root / "atomic.json"
         atomic_write_json(target, {"status": "PASS"})
         if load_json(target) != {"status": "PASS"}:
             raise ContractError("atomic JSON self-test failed")
+        project = temporary_root / "project"
+        session = temporary_root / "session"
+        output = temporary_root / "output"
+        project.mkdir()
+        session.mkdir()
+        output.mkdir()
+        (project / "source.txt").write_text("stable\n", encoding="utf-8")
+        addresses = normalize_addresses(
+            {
+                "source_kind": "local",
+                "project_source": str(project),
+                "analysis_root": str(project),
+                "session_root": str(session),
+                "output_target": str(output),
+                "evidence_base": str(project),
+            }
+        )
+        if not addresses["output_path"].endswith(".md"):
+            raise ContractError("address self-test failed")
+        if classify_git_command(["git", "diff", "--output=unsafe", "HEAD"]) != "forbidden":
+            raise ContractError("Git allowlist self-test failed")
+        if scan_manifest(project, [])["file_count"] != 1:
+            raise ContractError("manifest self-test failed")
+
+
+def _validate_internal_output(path: Path, addresses: Mapping[str, Any]) -> None:
+    required = {"session_root", "analysis_root", "output_path"}
+    if not required.issubset(addresses):
+        raise PrerequisiteError("artifact output requires established snapshot addresses")
+    output = path.resolve()
+    session_root = Path(str(addresses["session_root"])).resolve()
+    analysis_root = Path(str(addresses["analysis_root"])).resolve()
+    final_output = Path(str(addresses["output_path"])).resolve()
+    if output.parent != session_root:
+        raise ContractError("artifact output must be a direct child of session_root")
+    if output == final_output or output == analysis_root or _is_within(output, analysis_root):
+        raise ContractError("artifact output overlaps analyzed or final output")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
+    command_hint = raw_argv[0] if raw_argv and not raw_argv[0].startswith("-") else "unknown"
     try:
         args = parser.parse_args(argv)
         if args.command == "self-test":
@@ -1257,7 +1455,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return SUCCESS
         if args.command == "snapshot":
-            snapshot_payload = create_snapshot(load_json(args.request))
+            request_payload = load_json(args.request)
+            addresses = normalize_addresses(request_payload)
+            _validate_internal_output(args.output, addresses)
+            snapshot_payload = create_snapshot(request_payload)
             atomic_write_json(args.output, snapshot_payload)
             print(
                 json.dumps(
@@ -1272,7 +1473,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return SUCCESS
         if args.command == "inventory":
-            inventory_payload = build_inventory(args.analysis_root, load_json(args.snapshot))
+            snapshot_payload = load_json(args.snapshot)
+            _validate_internal_output(args.output, snapshot_payload)
+            inventory_payload = build_inventory(args.analysis_root, snapshot_payload)
             atomic_write_json(args.output, inventory_payload)
             print(
                 json.dumps(
@@ -1318,6 +1521,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"snapshot drift: {exc}", file=sys.stderr)
         return SNAPSHOT_DRIFT
     except ContractError as exc:
+        print(
+            json.dumps(
+                {"command": command_hint, "status": "INVALID_INPUT"},
+                sort_keys=True,
+            )
+        )
         print(f"error: {exc}", file=sys.stderr)
         return INVALID_INPUT
 
