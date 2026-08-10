@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksnaptask.local/schemas/feature-map/session.schema.json",
+  "title": "Feature Map session state",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "protocol_version",
+    "session_id",
+    "snapshot_id",
+    "artifact_revision",
+    "current_phase",
+    "focus_lock",
+    "decisions",
+    "pending_question",
+    "task_registry",
+    "failure_registry",
+    "artifact_registry",
+    "degradations",
+    "invalidations",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "protocol_version": {"const": "1.0"},
+    "session_id": {"type": "string", "minLength": 1},
+    "snapshot_id": {"type": "string", "minLength": 1},
+    "artifact_revision": {"type": "integer", "minimum": 0},
+    "current_phase": {"type": "string", "minLength": 1},
+    "focus_lock": {"type": "object"},
+    "decisions": {"type": "array", "items": {"type": "object"}},
+    "pending_question": {
+      "anyOf": [
+        {"type": "null"},
+        {"type": "object"}
+      ]
+    },
+    "task_registry": {"type": "object"},
+    "failure_registry": {"type": "object"},
+    "artifact_registry": {"type": "object"},
+    "degradations": {"type": "array", "items": {"type": "object"}},
+    "invalidations": {"type": "array", "items": {"type": "object"}},
+    "created_at": {"type": "string", "format": "date-time"},
+    "updated_at": {"type": "string", "format": "date-time"}
+  }
+}

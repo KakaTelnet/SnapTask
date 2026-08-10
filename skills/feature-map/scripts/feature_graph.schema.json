@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksnaptask.local/schemas/feature-map/feature_graph.schema.json",
+  "title": "Feature Map evidence graph",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "protocol_version",
+    "metadata",
+    "roles",
+    "surfaces",
+    "current_features",
+    "non_current_functions",
+    "isolated_evidence",
+    "canonical_evidence",
+    "investigation_items",
+    "accepted_packets",
+    "human_review_requests",
+    "coverage"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "protocol_version": {"const": "1.0"},
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["session_id", "snapshot_id", "artifact_revision", "created_at", "updated_at"],
+      "properties": {
+        "session_id": {"type": "string", "minLength": 1},
+        "snapshot_id": {"type": "string", "minLength": 1},
+        "artifact_revision": {"type": "integer", "minimum": 0},
+        "created_at": {"type": "string", "format": "date-time"},
+        "updated_at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "roles": {"type": "array", "items": {"type": "object"}},
+    "surfaces": {"type": "array", "items": {"type": "object"}},
+    "current_features": {"type": "array", "items": {"$ref": "#/$defs/feature"}},
+    "non_current_functions": {"type": "array", "items": {"$ref": "#/$defs/feature"}},
+    "isolated_evidence": {"type": "array", "items": {"type": "object"}},
+    "canonical_evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence_reference"}},
+    "investigation_items": {"type": "array", "items": {"type": "object"}},
+    "accepted_packets": {"type": "array", "items": {"$ref": "#/$defs/investigation_packet"}},
+    "human_review_requests": {"type": "array", "items": {"type": "object"}},
+    "coverage": {"type": "object"}
+  },
+  "$defs": {
+    "investigation_packet": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "schema_version",
+        "protocol_version",
+        "packet_id",
+        "session_id",
+        "snapshot_id",
+        "task_id",
+        "task_summary",
+        "investigation_question",
+        "starting_evidence_refs",
+        "new_evidence_refs",
+        "processed_investigation_items",
+        "roles",
+        "candidate_functions",
+        "isolated_capabilities",
+        "referrals",
+        "permission_requests",
+        "boundary_observations",
+        "excluded_hypotheses",
+        "conclusion",
+        "remaining_unknowns",
+        "coverage",
+        "suggested_state",
+        "suggested_confidence"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "protocol_version": {"const": "1.0"},
+        "packet_id": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "snapshot_id": {"type": "string", "minLength": 1},
+        "task_id": {"type": "string", "minLength": 1},
+        "task_summary": {"type": "string"},
+        "investigation_question": {"type": "string"},
+        "starting_evidence_refs": {"type": "array", "items": {"$ref": "#/$defs/evidence_reference"}},
+        "new_evidence_refs": {"type": "array", "items": {"$ref": "#/$defs/evidence_reference"}},
+        "processed_investigation_items": {"type": "array"},
+        "roles": {"type": "array"},
+        "candidate_functions": {"type": "array"},
+        "isolated_capabilities": {"type": "array"},
+        "referrals": {"type": "array"},
+        "permission_requests": {"type": "array"},
+        "boundary_observations": {"type": "array"},
+        "excluded_hypotheses": {"type": "array"},
+        "conclusion": {"type": "string"},
+        "remaining_unknowns": {"type": "array"},
+        "coverage": {"type": "object"},
+        "suggested_state": {"type": "string"},
+        "suggested_confidence": {"type": "string"}
+      }
+    },
+    "chain_stage": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["stage", "rating", "evidence_refs"],
+      "properties": {
+        "stage": {"type": "string", "minLength": 1},
+        "rating": {"enum": ["SUPPORTED", "PARTIAL", "MISSING", "NOT_APPLICABLE", "UNKNOWN"]},
+        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+        "rationale": {"type": "string"}
+      }
+    },
+    "evidence_reference": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["evidence_id", "snapshot_id", "path", "evidence_type"],
+      "properties": {
+        "evidence_id": {"type": "string", "minLength": 1},
+        "snapshot_id": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1},
+        "symbol": {"type": ["string", "null"]},
+        "line_start": {"type": ["integer", "null"], "minimum": 1},
+        "line_end": {"type": ["integer", "null"], "minimum": 1},
+        "evidence_type": {"type": "string", "minLength": 1}
+      }
+    },
+    "feature": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "feature_id",
+        "name",
+        "roles",
+        "surfaces",
+        "state",
+        "confidence",
+        "current_behavior",
+        "product_intent",
+        "intent_delta",
+        "production_reachability",
+        "chain_coverage",
+        "evidence_refs",
+        "coverage_refs"
+      ],
+      "properties": {
+        "feature_id": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "roles": {"type": "array", "items": {"type": "string"}},
+        "surfaces": {"type": "array", "items": {"type": "string"}},
+        "state": {"type": "string"},
+        "confidence": {"type": "string"},
+        "current_behavior": {"type": "string"},
+        "product_intent": {"type": "string"},
+        "intent_delta": {"type": "string"},
+        "production_reachability": {"type": "object"},
+        "chain_coverage": {"type": "array", "items": {"$ref": "#/$defs/chain_stage"}},
+        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+        "coverage_refs": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}
