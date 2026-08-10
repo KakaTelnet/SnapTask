@@ -54,19 +54,157 @@
       ]
     },
     "focus_lock": {"type": "object"},
-    "decisions": {"type": "array", "items": {"type": "object"}},
+    "decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}},
     "pending_question": {
       "anyOf": [
         {"type": "null"},
-        {"type": "object"}
+        {"$ref": "#/$defs/pending_question"}
       ]
     },
-    "task_registry": {"type": "object"},
-    "failure_registry": {"type": "object"},
-    "artifact_registry": {"type": "object"},
+    "task_registry": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/task"}
+    },
+    "failure_registry": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/failure"}
+    },
+    "artifact_registry": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/artifact"}
+    },
     "degradations": {"type": "array", "items": {"type": "object"}},
-    "invalidations": {"type": "array", "items": {"type": "object"}},
+    "invalidations": {"type": "array", "items": {"$ref": "#/$defs/invalidation"}},
     "created_at": {"type": "string", "format": "date-time"},
     "updated_at": {"type": "string", "format": "date-time"}
+  },
+  "$defs": {
+    "decision": {
+      "type": "object",
+      "required": [
+        "decision_id",
+        "decision_key",
+        "question",
+        "original_answer",
+        "conclusion",
+        "affected_phases",
+        "decision_dependencies",
+        "revision",
+        "valid",
+        "confirmed_at",
+        "supersedes_decision_id"
+      ],
+      "properties": {
+        "decision_id": {"type": "string", "minLength": 1},
+        "decision_key": {"type": "string", "minLength": 1},
+        "question": {"type": "string", "minLength": 1},
+        "affected_phases": {"type": "array", "items": {"type": "string"}},
+        "decision_dependencies": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "revision": {"type": "integer", "minimum": 1},
+        "valid": {"type": "boolean"},
+        "confirmed_at": {"type": "string", "format": "date-time"},
+        "supersedes_decision_id": {
+          "anyOf": [{"type": "null"}, {"type": "string", "minLength": 1}]
+        },
+        "focus_field": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "pending_question": {
+      "type": "object",
+      "required": ["question_id", "decision_key", "prompt"],
+      "properties": {
+        "question_id": {"type": "string", "minLength": 1},
+        "decision_key": {"type": "string", "minLength": 1},
+        "prompt": {"type": "string", "minLength": 1},
+        "focus_field": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "permission": {
+      "type": "object",
+      "required": ["permission_id", "task_id", "status"],
+      "properties": {
+        "permission_id": {"type": "string", "minLength": 1},
+        "task_id": {"type": "string", "minLength": 1},
+        "status": {"enum": ["REQUESTED", "RESOLVED"]},
+        "decision_id": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "task": {
+      "type": "object",
+      "required": ["task_id", "status", "decision_dependencies", "permissions"],
+      "properties": {
+        "task_id": {"type": "string", "minLength": 1},
+        "status": {
+          "enum": [
+            "PLANNED",
+            "QUEUED",
+            "RUNNING",
+            "WAITING_PERMISSION",
+            "SUBMITTED",
+            "REVISION_REQUESTED",
+            "SCHEMA_VALID",
+            "ACCEPTED",
+            "MERGED",
+            "REPLAN_REQUIRED",
+            "STALE",
+            "FAILED"
+          ]
+        },
+        "decision_dependencies": {"type": "array", "items": {"type": "string"}},
+        "permissions": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/permission"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "artifact": {
+      "type": "object",
+      "required": [
+        "artifact_id",
+        "artifact_type",
+        "status",
+        "session_id",
+        "snapshot_id",
+        "artifact_revision"
+      ],
+      "properties": {
+        "artifact_id": {"type": "string", "minLength": 1},
+        "artifact_type": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "snapshot_id": {
+          "anyOf": [{"type": "null"}, {"type": "string", "minLength": 1}]
+        },
+        "artifact_revision": {"type": "integer", "minimum": 0},
+        "decision_dependencies": {"type": "array", "items": {"type": "string"}},
+        "task_dependencies": {"type": "array", "items": {"type": "string"}},
+        "role_dependencies": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": true
+    },
+    "failure": {
+      "type": "object",
+      "required": ["failure_id"],
+      "properties": {
+        "failure_id": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "invalidation": {
+      "type": "object",
+      "required": ["invalidation_id", "cause", "artifact_ids", "task_ids", "recorded_at"],
+      "properties": {
+        "invalidation_id": {"type": "string", "minLength": 1},
+        "cause": {"type": "object"},
+        "artifact_ids": {"type": "array", "items": {"type": "string"}},
+        "task_ids": {"type": "array", "items": {"type": "string"}},
+        "recorded_at": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    }
   }
 }

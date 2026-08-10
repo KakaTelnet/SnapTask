@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
@@ -658,7 +660,9 @@ class SessionStateContract(unittest.TestCase):
                 "artifact_id": artifact_id,
                 "artifact_type": artifact_type,
                 "status": "VALID",
+                "session_id": session["session_id"],
                 "snapshot_id": session["snapshot_id"],
+                "artifact_revision": session["artifact_revision"] + 1,
                 "producing_phase": session["current_phase"],
                 "decision_dependencies": [],
                 "task_dependencies": [],
@@ -722,6 +726,14 @@ class SessionStateContract(unittest.TestCase):
 
     def test_SessionState_conflicting_decision_requires_explicit_supersession(self) -> None:
         session = minimal_session()
+        session["focus_lock"] = {
+            "output_language": None,
+            "input_resolution": {
+                "output_path": True,
+                "requested_ref": True,
+                "output_language": False,
+            },
+        }
         original = {
             "decision_id": "decision-language-1",
             "decision_key": "output_language",
@@ -831,6 +843,9 @@ class SessionStateContract(unittest.TestCase):
             "artifact_id": "graph-1",
             "artifact_type": "feature_graph",
             "status": "VALID",
+            "session_id": session["session_id"],
+            "snapshot_id": session["snapshot_id"],
+            "artifact_revision": session["artifact_revision"],
             "decision_dependencies": ["decision-scope-1"],
             "task_dependencies": [],
         }
@@ -864,6 +879,9 @@ class SessionStateContract(unittest.TestCase):
                 "artifact_id": artifact_id,
                 "artifact_type": artifact_type,
                 "status": "VALID",
+                "session_id": session["session_id"],
+                "snapshot_id": session["snapshot_id"],
+                "artifact_revision": session["artifact_revision"],
                 "role_dependencies": ["role-placeholder-1"],
             }
         affected = self.tool.invalidate_dependents(
@@ -953,7 +971,9 @@ class SessionStateContract(unittest.TestCase):
                     "artifact": {
                         "artifact_id": "artifact-foreign",
                         "artifact_type": "inventory",
+                        "session_id": "session-1",
                         "snapshot_id": "snapshot-foreign",
+                        "artifact_revision": 1,
                         "status": "VALID",
                     },
                 },
@@ -1013,6 +1033,563 @@ class SessionStateContract(unittest.TestCase):
                 self.assertIsInstance(payload, dict)
                 self.assertEqual(payload["status"], "PASS")
                 self.assertEqual(completed.stdout.count("\n"), 1)
+
+
+class SessionHardeningRound1Contract(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tool = load_tool()
+
+    @staticmethod
+    def _copy(payload: object) -> object:
+        return json.loads(json.dumps(payload))
+
+    def _ready_session(self) -> dict[str, object]:
+        session = minimal_session()
+        session["focus_lock"] = {
+            "project_source": "project",
+            "source_kind": "local",
+            "analysis_root": "project",
+            "session_root": "session",
+            "output_path": "feature-map.md",
+            "requested_ref": None,
+            "output_language": "English",
+            "snapshot_stable": True,
+            "input_resolution": {
+                "output_path": True,
+                "requested_ref": True,
+                "output_language": True,
+            },
+        }
+        return session
+
+    def test_SessionHardening_artifact_ids_and_missing_fields_cannot_unlock_any_gate(self) -> None:
+        cases = (
+            ("INITIAL_RECONNAISSANCE", "PRODUCT_MODEL", "reconnaissance", {"status": "ACCEPTED"}),
+            ("DOMAIN_INVESTIGATION", "NORMALIZATION", "investigation_plan", {"status": "CLOSED"}),
+            ("OMISSION_AUDIT", "FINAL_VALIDATION", "omission_audit", {"outcome": "CLEAR"}),
+            ("FINAL_VALIDATION", "RENDER", "feature_graph", {"status": "VALID"}),
+            ("RENDER", "COMPLETE", "linted_output", {"status": "PUBLISHED_ATOMIC"}),
+        )
+        for current, target, artifact_type, required in cases:
+            with self.subTest(target=target):
+                session = self._ready_session()
+                session["current_phase"] = current
+                session["artifact_registry"] = {
+                    artifact_type: {
+                        "artifact_id": artifact_type,
+                        "artifact_type": "forged-draft",
+                        **required,
+                    }
+                }
+                self.assertTrue(self.tool.allowed_transition(session, target))
+                session["artifact_registry"] = {
+                    "real-id": {
+                        "artifact_id": "real-id",
+                        "artifact_type": artifact_type,
+                    }
+                }
+                self.assertTrue(self.tool.allowed_transition(session, target))
+                session["artifact_registry"]["real-id"].update(required)
+                session["artifact_registry"]["real-id"].update(
+                    {
+                        "session_id": session["session_id"],
+                        "snapshot_id": session["snapshot_id"],
+                        "artifact_revision": session["artifact_revision"],
+                    }
+                )
+                self.assertEqual(self.tool.allowed_transition(session, target), [])
+
+    def test_SessionHardening_minimal_local_bootstrap_normalizes_outside_project(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            project.mkdir()
+            marker = project / "keep.txt"
+            marker.write_text("unchanged\n", encoding="utf-8")
+            request = {"source_kind": "local", "project_source": str(project)}
+            session_root = root / "session"
+            session = self.tool.init_session(request, session_root)
+            self.assertEqual(session["focus_lock"]["analysis_root"], str(project.resolve()))
+            self.assertEqual(session["focus_lock"]["evidence_base"], str(project.resolve()))
+            self.assertEqual(list(project.iterdir()), [marker])
+            self.assertEqual(
+                {path.name for path in session_root.iterdir()},
+                {"session.json", "checkpoint.jsonl"},
+            )
+
+            with self.assertRaises(self.tool.ContractError):
+                self.tool.init_session(request, project / ".feature-map-session")
+            self.assertFalse((project / ".feature-map-session").exists())
+
+            other = root / "other"
+            other.mkdir()
+            with self.assertRaises(self.tool.ContractError):
+                self.tool.init_session(
+                    {**request, "analysis_root": str(other)}, root / "session-other"
+                )
+            self.assertFalse((root / "session-other").exists())
+
+    def test_SessionHardening_invalid_decisions_are_transactional_and_pending_bound(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session = self.tool.init_session(
+                bootstrap_request(root, output_language="English", requested_ref=None),
+                root / "session",
+            )
+            base = {
+                "decision_id": "decision-output-1",
+                "decision_key": "output_path",
+                "question": "Where?",
+                "original_answer": str(root / "feature-map.md"),
+                "conclusion": str(root / "feature-map.md"),
+                "focus_field": "output_path",
+                "affected_phases": ["INPUT_CONFIRMATION"],
+                "decision_dependencies": [],
+            }
+            invalid = (
+                {key: value for key, value in base.items() if key != "focus_field"},
+                {**base, "decision_id": "bad-key", "decision_key": "output_language"},
+                {**base, "decision_id": "bad-focus", "focus_field": "output_language"},
+                {**base, "decision_id": "bad-revision", "revision": "two"},
+                {**base, "decision_id": "bad-dependencies", "decision_dependencies": {}},
+                {**base, "decision_id": "bad-value", "conclusion": ["not", "a", "path"]},
+            )
+            for decision in invalid:
+                with self.subTest(decision=decision["decision_id"]):
+                    before = self._copy(session)
+                    with self.assertRaises(self.tool.ContractError):
+                        self.tool.record_event(
+                            session, {"kind": "decision-recorded", "decision": decision}
+                        )
+                    self.assertEqual(session, before)
+
+            self.tool.record_event(
+                session, {"kind": "decision-recorded", "decision": base}
+            )
+            self.assertIsNone(session["pending_question"])
+            self.assertTrue(session["focus_lock"]["input_resolution"]["output_path"])
+            session["focus_lock"]["input_resolution"]["output_path"] = False
+            self.assertNotEqual(self.tool.next_action(session).get("decision_key"), "output_path")
+            session["pending_question"] = {
+                "question_id": "stale-output",
+                "decision_key": "output_path",
+                "prompt": "Where?",
+            }
+            self.assertNotEqual(self.tool.next_action(session).get("kind"), "ANSWER_QUESTION")
+            self.assertTrue(self.tool.validate_session(session))
+
+    def test_SessionHardening_decisions_cannot_rewrite_trusted_session_addresses(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session = self.tool.init_session(
+                bootstrap_request(
+                    root,
+                    output_path=str(root / "feature-map.md"),
+                    output_language="English",
+                    requested_ref=None,
+                ),
+                root / "session",
+            )
+            replacements = {
+                "project_source": str(root / "other-project"),
+                "analysis_root": str(root / "other-project"),
+                "session_root": str(root / "project" / "forged-session"),
+                "evidence_base": str(root / "other-project"),
+                "output_path": str(root / "changed-feature-map.md"),
+                "requested_ref": "other-ref",
+            }
+            for field, conclusion in replacements.items():
+                with self.subTest(field=field):
+                    candidate = self._copy(session)
+                    before = self._copy(candidate)
+                    with self.assertRaises(self.tool.ContractError):
+                        self.tool.record_event(
+                            candidate,
+                            {
+                                "kind": "decision-recorded",
+                                "decision": {
+                                    "decision_id": f"decision-{field}",
+                                    "decision_key": field,
+                                    "question": f"Change {field}?",
+                                    "original_answer": candidate["focus_lock"].get(field),
+                                    "conclusion": conclusion,
+                                    "focus_field": field,
+                                    "affected_phases": ["INPUT_CONFIRMATION"],
+                                    "decision_dependencies": [],
+                                },
+                            },
+                        )
+                    self.assertEqual(candidate, before)
+
+    def test_SessionHardening_artifact_gate_requires_current_session_snapshot_revision(self) -> None:
+        session = self._ready_session()
+        session["current_phase"] = "INITIAL_RECONNAISSANCE"
+        base = {
+            "artifact_id": "recon-current",
+            "artifact_type": "reconnaissance",
+            "status": "ACCEPTED",
+            "session_id": session["session_id"],
+            "snapshot_id": session["snapshot_id"],
+            "artifact_revision": session["artifact_revision"] + 1,
+            "producing_phase": "INITIAL_RECONNAISSANCE",
+            "decision_dependencies": [],
+            "task_dependencies": [],
+            "role_dependencies": [],
+        }
+        for field, value in (
+            ("session_id", "session-foreign"),
+            ("snapshot_id", "snapshot-foreign"),
+            ("artifact_revision", session["artifact_revision"]),
+        ):
+            candidate = self._copy(session)
+            before = self._copy(candidate)
+            with self.assertRaises((self.tool.ContractError, self.tool.SnapshotDriftError)):
+                self.tool.record_event(
+                    candidate,
+                    {"kind": "artifact-recorded", "artifact": {**base, field: value}},
+                )
+            self.assertEqual(candidate, before)
+        missing = dict(base)
+        del missing["artifact_revision"]
+        with self.assertRaises(self.tool.ContractError):
+            self.tool.record_event(
+                self._copy(session), {"kind": "artifact-recorded", "artifact": missing}
+            )
+
+        self.tool.record_event(session, {"kind": "artifact-recorded", "artifact": base})
+        self.assertEqual(self.tool.allowed_transition(session, "PRODUCT_MODEL"), [])
+        self.tool.record_event(
+            session,
+            {
+                "kind": "failure-recorded",
+                "failure": {"failure_id": "later-event", "phase": "INITIAL_RECONNAISSANCE"},
+            },
+        )
+        self.assertTrue(self.tool.allowed_transition(session, "PRODUCT_MODEL"))
+
+    def test_SessionHardening_artifact_rejection_never_partially_binds_snapshot(self) -> None:
+        session = minimal_session()
+        session["snapshot_id"] = None
+        session["artifact_registry"] = {
+            "snapshot-artifact": {
+                "artifact_id": "snapshot-artifact",
+                "artifact_type": "draft",
+                "status": "VALID",
+                "session_id": session["session_id"],
+                "snapshot_id": None,
+                "artifact_revision": 0,
+                "decision_dependencies": [],
+                "task_dependencies": [],
+                "role_dependencies": [],
+            }
+        }
+        events = (
+            {
+                "kind": "artifact-recorded",
+                "artifact": {
+                    "artifact_id": "invalid-dependencies",
+                    "artifact_type": "inventory",
+                    "status": "VALID",
+                    "snapshot_id": None,
+                    "decision_dependencies": {},
+                },
+            },
+            {
+                "kind": "artifact-recorded",
+                "artifact": {
+                    "artifact_id": "snapshot-artifact",
+                    "artifact_type": "snapshot",
+                    "status": "VALID",
+                    "snapshot_id": "snapshot-new",
+                    "decision_dependencies": [],
+                    "task_dependencies": [],
+                    "role_dependencies": [],
+                },
+            },
+        )
+        for event in events:
+            before = self._copy(session)
+            with self.assertRaises(self.tool.ContractError):
+                self.tool.record_event(session, event)
+            self.assertEqual(session, before)
+
+    def test_SessionHardening_nested_runtime_and_schema_contracts_fail_closed(self) -> None:
+        invalid_sessions = (
+            {**minimal_session(), "pending_question": {"question_id": "q", "decision_key": "x"}},
+            {**minimal_session(), "decisions": [{"decision_id": "d", "decision_key": "x", "revision": "1"}]},
+            {**minimal_session(), "task_registry": {"t": {"task_id": "t", "permissions": []}}},
+            {**minimal_session(), "artifact_registry": {"a": {"artifact_id": "a", "decision_dependencies": {}}}},
+            {**minimal_session(), "invalidations": [{"cause": []}]},
+        )
+        for payload in invalid_sessions:
+            self.assertTrue(self.tool.validate_session(payload), payload)
+
+        schema = json.loads(SESSION_SCHEMA_PATH.read_text(encoding="utf-8"))
+        self.assertTrue(
+            {"decision", "pending_question", "task", "permission", "artifact", "invalidation"}
+            .issubset(schema.get("$defs", {}))
+        )
+        self.assertEqual(schema["properties"]["decisions"]["items"]["$ref"], "#/$defs/decision")
+        self.assertEqual(
+            schema["properties"]["pending_question"]["anyOf"][1]["$ref"],
+            "#/$defs/pending_question",
+        )
+
+    def test_SessionHardening_all_event_and_cause_nesting_is_canonical_exit_two(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session_root = root / "session"
+            self.tool.init_session(
+                bootstrap_request(
+                    root,
+                    output_path=str(root / "feature-map.md"),
+                    output_language="English",
+                    requested_ref=None,
+                ),
+                session_root,
+            )
+            malformed_events = {
+                "question-opened": {"question": []},
+                "decision-recorded": {"decision": []},
+                "decision-superseded": {"decision": [], "supersedes_decision_id": []},
+                "permission-requested": {"permission": []},
+                "permission-resolved": {"permission_id": [], "outcome": []},
+                "artifact-recorded": {"artifact": []},
+                "task-created": {"task": []},
+                "task-transitioned": {"task_id": [], "to": []},
+                "failure-recorded": {"failure": []},
+                "degradation-approved": {"degradation": []},
+                "human-review-requested": {"review": []},
+                "human-review-recorded": {"review_id": [], "result": []},
+            }
+            for index, (kind, body) in enumerate(malformed_events.items()):
+                event_path = root / f"event-{index}.json"
+                event_path.write_text(json.dumps({"kind": kind, **body}), encoding="utf-8")
+                completed = subprocess.run(
+                    [
+                        sys.executable,
+                        str(TOOL_PATH),
+                        "session-record",
+                        "--session-root",
+                        str(session_root),
+                        "--event",
+                        str(event_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                self.assertEqual(completed.returncode, 2, (kind, completed.stdout, completed.stderr))
+                self.assertEqual(json.loads(completed.stdout)["status"], "INVALID_INPUT")
+                self.assertEqual(len(completed.stdout.splitlines()), 1)
+                self.assertNotIn("Traceback", completed.stderr)
+
+            cause_path = root / "cause.json"
+            cause_path.write_text(
+                json.dumps(
+                    {
+                        "kind": "decision-superseded",
+                        "decision_ids": [{}],
+                        "task_ids": {},
+                        "affected_phases": "INVENTORY",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(TOOL_PATH),
+                    "session-invalidate",
+                    "--session-root",
+                    str(session_root),
+                    "--cause",
+                    str(cause_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(completed.returncode, 2, (completed.stdout, completed.stderr))
+            self.assertEqual(json.loads(completed.stdout)["status"], "INVALID_INPUT")
+            self.assertNotIn("Traceback", completed.stderr)
+
+    def test_SessionHardening_checkpoint_envelope_binds_every_identity_field(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session_root = root / "session"
+            session = self.tool.init_session(
+                bootstrap_request(
+                    root,
+                    output_path=str(root / "feature-map.md"),
+                    output_language="English",
+                    requested_ref=None,
+                ),
+                session_root,
+            )
+            session["snapshot_id"] = "snapshot-1"
+            self.tool.save_session(session_root, session)
+            self.tool.append_checkpoint(session_root, session)
+            lines = (session_root / "checkpoint.jsonl").read_text(encoding="utf-8").splitlines()
+            envelope = json.loads(lines[-1])
+            self.assertEqual(
+                set(envelope),
+                {
+                    "schema_version",
+                    "protocol_version",
+                    "session_id",
+                    "snapshot_id",
+                    "artifact_revision",
+                    "session",
+                    "digest",
+                },
+            )
+            for field in (
+                "schema_version",
+                "protocol_version",
+                "session_id",
+                "snapshot_id",
+                "artifact_revision",
+            ):
+                self.assertEqual(envelope[field], envelope["session"][field])
+
+            corrupt = dict(envelope)
+            corrupt["snapshot_id"] = "snapshot-corrupt-tail"
+            with (session_root / "checkpoint.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(corrupt) + "\n")
+            resumed = self.tool.resume_session(session_root, {"snapshot_id": "snapshot-1"})
+            self.assertEqual(resumed["snapshot_id"], "snapshot-1")
+
+            malformed_envelope = dict(envelope)
+            malformed_envelope["snapshot_id"] = "snapshot-structural-tail"
+            malformed_envelope["unexpected"] = True
+            with (session_root / "checkpoint.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(malformed_envelope) + "\n")
+            resumed = self.tool.resume_session(session_root, {"snapshot_id": "snapshot-1"})
+            self.assertEqual(resumed["snapshot_id"], "snapshot-1")
+
+            foreign = dict(envelope)
+            foreign["snapshot_id"] = "snapshot-foreign"
+            unsigned = {key: value for key, value in foreign.items() if key != "digest"}
+            foreign["digest"] = hashlib.sha256(
+                json.dumps(
+                    unsigned,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+            with (session_root / "checkpoint.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(foreign) + "\n")
+            with self.assertRaises(self.tool.SnapshotDriftError):
+                self.tool.resume_session(session_root, {"snapshot_id": "snapshot-1"})
+
+    def test_SessionHardening_foreign_checkpoint_cli_is_exit_four_without_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session_root = root / "session"
+            session = self.tool.init_session(
+                bootstrap_request(
+                    root,
+                    output_path=str(root / "feature-map.md"),
+                    output_language="English",
+                    requested_ref=None,
+                ),
+                session_root,
+            )
+            session["snapshot_id"] = "snapshot-1"
+            self.tool.save_session(session_root, session)
+            self.tool.append_checkpoint(session_root, session)
+            journal = session_root / "checkpoint.jsonl"
+            envelope = json.loads(journal.read_text(encoding="utf-8").splitlines()[-1])
+            envelope["snapshot_id"] = "snapshot-foreign"
+            unsigned = {key: value for key, value in envelope.items() if key != "digest"}
+            envelope["digest"] = hashlib.sha256(
+                json.dumps(
+                    unsigned,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+            with journal.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(envelope) + "\n")
+            snapshot_path = root / "snapshot.json"
+            snapshot_path.write_text(json.dumps({"snapshot_id": "snapshot-1"}), encoding="utf-8")
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(TOOL_PATH),
+                    "session-resume",
+                    "--session-root",
+                    str(session_root),
+                    "--snapshot",
+                    str(snapshot_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(completed.returncode, 4, (completed.stdout, completed.stderr))
+            self.assertEqual(json.loads(completed.stdout)["status"], "SNAPSHOT_DRIFT")
+            self.assertNotIn("Traceback", completed.stderr)
+
+    def test_SessionHardening_twenty_four_processes_do_not_lose_updates(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            session_root = root / "session"
+            session = self.tool.init_session(
+                bootstrap_request(
+                    root,
+                    output_path=str(root / "feature-map.md"),
+                    output_language="English",
+                    requested_ref=None,
+                ),
+                session_root,
+            )
+            initial_revision = session["artifact_revision"]
+            event_paths = []
+            for index in range(24):
+                path = root / f"failure-{index}.json"
+                path.write_text(
+                    json.dumps(
+                        {
+                            "kind": "failure-recorded",
+                            "failure": {
+                                "failure_id": f"failure-{index}",
+                                "phase": "INPUT_CONFIRMATION",
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                event_paths.append(path)
+
+            def invoke(path: Path) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        str(TOOL_PATH),
+                        "session-record",
+                        "--session-root",
+                        str(session_root),
+                        "--event",
+                        str(path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+
+            with ThreadPoolExecutor(max_workers=24) as executor:
+                completed = list(executor.map(invoke, event_paths))
+            self.assertTrue(
+                all(result.returncode == 0 for result in completed),
+                [(result.returncode, result.stdout, result.stderr) for result in completed],
+            )
+            final = self.tool.load_session(session_root)
+            self.assertEqual(len(final["failure_registry"]), 24)
+            self.assertEqual(final["artifact_revision"], initial_revision + 24)
 
 
 class AddressSnapshotInventoryContract(unittest.TestCase):

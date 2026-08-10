@@ -15,8 +15,10 @@ import stat as stat_module
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from collections.abc import Mapping, MutableMapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -29,6 +31,42 @@ SUCCESS = 0
 INVALID_INPUT = 2
 BLOCKED_PREREQUISITE = 3
 SNAPSHOT_DRIFT = 4
+SESSION_LOCK_TIMEOUT_SECONDS = 5.0
+
+FOCUS_FIELDS = frozenset(
+    {
+        "objective",
+        "project_source",
+        "source_kind",
+        "requested_ref",
+        "analysis_root",
+        "session_root",
+        "snapshot_identity",
+        "snapshot_stable",
+        "output_path",
+        "evidence_base",
+        "output_language",
+        "confirmed_scope",
+        "explicit_non_goals",
+        "permission_boundaries",
+        "protocol_version",
+        "input_resolution",
+    }
+)
+INPUT_DECISION_FIELDS = frozenset({"output_path", "requested_ref", "output_language"})
+IMMUTABLE_FOCUS_FIELDS = frozenset(
+    {
+        "project_source",
+        "source_kind",
+        "analysis_root",
+        "session_root",
+        "evidence_base",
+        "protocol_version",
+        "snapshot_identity",
+        "snapshot_stable",
+        "input_resolution",
+    }
+)
 
 PHASES = (
     "INPUT_CONFIRMATION",
@@ -359,6 +397,82 @@ def _required_string(payload: Mapping[str, Any], field: str, owner: str) -> str:
     return value
 
 
+def _string_array(value: Any, name: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise ContractError(f"{name} must be an array of non-empty strings")
+    return list(value)
+
+
+def _session_lock_timeout() -> float:
+    raw = os.environ.get("FEATURE_MAP_SESSION_LOCK_TIMEOUT", str(SESSION_LOCK_TIMEOUT_SECONDS))
+    try:
+        timeout = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ContractError("FEATURE_MAP_SESSION_LOCK_TIMEOUT must be numeric") from exc
+    if timeout <= 0 or timeout > 60:
+        raise ContractError("FEATURE_MAP_SESSION_LOCK_TIMEOUT must be greater than 0 and at most 60")
+    return timeout
+
+
+@contextmanager
+def session_lock(session_root: Path, *, create: bool = False):
+    """Hold a bounded cross-process lock stored inside the exact session root."""
+    root = Path(session_root).resolve()
+    if create:
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ContractError(f"cannot create session root {root}: {exc}") from exc
+    if not root.is_dir():
+        raise ContractError(f"session root does not exist: {root}")
+    lock_path = root / ".session.lock"
+    try:
+        handle = lock_path.open("a+b")
+        if lock_path.stat().st_size == 0:
+            handle.write(b"\0")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError as exc:
+        raise ContractError(f"cannot open session lock {lock_path}: {exc}") from exc
+    deadline = time.monotonic() + _session_lock_timeout()
+    acquired = False
+    try:
+        while not acquired:
+            try:
+                handle.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise PrerequisiteError(
+                        f"timed out waiting for session lock: {lock_path}"
+                    )
+                time.sleep(0.025)
+        yield
+    finally:
+        if acquired:
+            try:
+                handle.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        handle.close()
+
+
 def _touch_session(session: MutableMapping[str, Any]) -> None:
     revision = session.get("artifact_revision")
     if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
@@ -367,7 +481,9 @@ def _touch_session(session: MutableMapping[str, Any]) -> None:
     session["updated_at"] = _utc_now()
 
 
-def _input_question(focus_lock: Mapping[str, Any]) -> dict[str, Any] | None:
+def _input_question(
+    focus_lock: Mapping[str, Any], session: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
     resolution = focus_lock.get("input_resolution")
     if not isinstance(resolution, Mapping):
         resolution = {}
@@ -384,6 +500,9 @@ def _input_question(focus_lock: Mapping[str, Any]) -> dict[str, Any] | None:
     )
     for field, prompt in questions:
         if resolution.get(field) is not True:
+            decision = _valid_decision(session, field) if session is not None else None
+            if decision is not None and decision.get("conclusion") == focus_lock.get(field):
+                continue
             return {
                 "question_id": f"question-{field.replace('_', '-')}",
                 "decision_key": field,
@@ -399,6 +518,8 @@ def _validate_bootstrap_output(
     analysis_root: Path | None,
     source_kind: str,
 ) -> str:
+    if not isinstance(value, (str, os.PathLike)):
+        raise ContractError("output_path must be a filesystem path")
     output = _absolute_path(value, "output_path")
     if output.suffix.lower() != ".md":
         raise ContractError("output_path must be Markdown with a .md suffix")
@@ -436,19 +557,22 @@ def _artifact_matches(
     if not isinstance(registry, Mapping):
         return False
     for artifact_id, artifact in registry.items():
-        if not isinstance(artifact, Mapping) or (
-            artifact.get("artifact_type") != artifact_type and artifact_id != artifact_type
-        ):
+        if not isinstance(artifact, Mapping) or artifact.get("artifact_type") != artifact_type:
             continue
         if artifact.get("status") == "INVALIDATED":
+            continue
+        if artifact.get("session_id") != session.get("session_id"):
+            continue
+        if artifact.get("snapshot_id") != session.get("snapshot_id"):
+            continue
+        if artifact.get("artifact_revision") != session.get("artifact_revision"):
             continue
         if all(artifact.get(field) == value for field, value in required_values.items()):
             return True
     return False
 
 
-def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, Any]:
-    """Initialize bootstrap state once the project address is known."""
+def _bootstrap_addresses(request: Mapping[str, Any], session_root: Path) -> dict[str, Any]:
     if not isinstance(request, Mapping):
         raise ContractError("request must be an object")
     source_kind = request.get("source_kind")
@@ -462,38 +586,87 @@ def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, An
             raise ContractError("Git project_source must be a repository URL")
         if _credential_bearing_git_url(project_source_value):
             raise ContractError("credential-bearing Git URLs are forbidden")
-        project_source = redact_git_source(project_source_value)
+        project_source: str = redact_git_source(project_source_value)
+        analysis_value = request.get("analysis_root")
+        analysis_root = (
+            _absolute_path(analysis_value, "analysis_root") if analysis_value is not None else None
+        )
     else:
         project_path = _absolute_path(project_source_value, "project_source")
         if not project_path.is_dir():
             raise PrerequisiteError(f"project_source is not a directory: {project_path}")
         project_source = str(project_path)
+        analysis_root = _absolute_path(
+            request.get("analysis_root", project_source), "analysis_root"
+        )
+        if analysis_root != project_path:
+            raise ContractError("local project_source must equal analysis_root")
 
     root = Path(session_root).resolve()
-    analysis_value = request.get("analysis_root")
-    analysis_root = (
-        _absolute_path(analysis_value, "analysis_root") if analysis_value is not None else None
-    )
+    requested_session = request.get("session_root")
+    if requested_session is not None and _absolute_path(requested_session, "session_root") != root:
+        raise ContractError("request session_root does not match --session-root")
     if analysis_root is not None and (
         root == analysis_root or _is_within(root, analysis_root) or _is_within(analysis_root, root)
     ):
         raise ContractError("analysis_root and session_root must be disjoint")
+    evidence_base = _absolute_path(
+        request.get("evidence_base", str(analysis_root) if analysis_root is not None else None),
+        "evidence_base",
+    ) if analysis_root is not None else None
+    if analysis_root is not None and evidence_base != analysis_root:
+        raise ContractError("evidence_base must equal analysis_root")
+
+    output_value = request.get("output_path")
+    output_supplied = output_value is not None or request.get("output_target") is not None
+    if output_value is None:
+        target = request.get("output_target")
+        if isinstance(target, str) and target.lower().endswith(".md"):
+            output_value = target
+    if output_supplied:
+        complete_request = dict(request)
+        complete_request.update(
+            {
+                "project_source": project_source_value,
+                "analysis_root": str(analysis_root) if analysis_root is not None else None,
+                "session_root": str(root),
+                "evidence_base": str(evidence_base) if evidence_base is not None else None,
+            }
+        )
+        if output_value is not None:
+            complete_request["output_path"] = output_value
+        if analysis_root is not None:
+            normalized = normalize_addresses(complete_request)
+            project_source = str(normalized["project_source"])
+            output_value = str(normalized["output_path"])
+        else:
+            output_value = _validate_bootstrap_output(
+                output_value, root, analysis_root, str(source_kind)
+            )
+    return {
+        "project_source": project_source,
+        "source_kind": source_kind,
+        "analysis_root": analysis_root,
+        "session_root": root,
+        "evidence_base": evidence_base,
+        "output_path": output_value,
+    }
+
+
+def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, Any]:
+    """Initialize bootstrap state once the project address is known."""
+    addresses = _bootstrap_addresses(request, session_root)
+    source_kind = str(addresses["source_kind"])
+    project_source = str(addresses["project_source"])
+    analysis_root = addresses["analysis_root"]
+    root = Path(addresses["session_root"])
+    output_value = addresses["output_path"]
     try:
         root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise ContractError(f"cannot create session root {root}: {exc}") from exc
     if (root / "session.json").exists():
         raise ContractError(f"session already exists: {root}")
-
-    output_value = request.get("output_path")
-    if output_value is None:
-        target = request.get("output_target")
-        if isinstance(target, str) and target.lower().endswith(".md"):
-            output_value = target
-    if output_value is not None:
-        output_value = _validate_bootstrap_output(
-            output_value, root, analysis_root, str(source_kind)
-        )
     language = request.get("output_language")
     if language is not None and (not isinstance(language, str) or not language.strip()):
         raise ContractError("output_language must be a non-empty string or null")
@@ -514,7 +687,9 @@ def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, An
         "snapshot_identity": None,
         "snapshot_stable": None,
         "output_path": output_value,
-        "evidence_base": request.get("evidence_base"),
+        "evidence_base": (
+            str(addresses["evidence_base"]) if addresses["evidence_base"] is not None else None
+        ),
         "output_language": language,
         "confirmed_scope": request.get("confirmed_scope", []),
         "explicit_non_goals": request.get("explicit_non_goals", []),
@@ -547,8 +722,8 @@ def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, An
     errors = validate_session(session)
     if errors:
         raise ContractError("invalid initialized session: " + "; ".join(errors))
-    save_session(root, session)
     append_checkpoint(root, session)
+    save_session(root, session)
     return session
 
 
@@ -574,9 +749,14 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
     """Apply one whitelisted event to mutable session state."""
     if not isinstance(session, MutableMapping):
         raise ContractError("session must be a mutable object")
+    session_errors = validate_session(session)
+    if session_errors:
+        raise ContractError("invalid session before event: " + "; ".join(session_errors))
     if not isinstance(event, Mapping):
         raise ContractError("event must be an object")
     kind = event.get("kind")
+    if not isinstance(kind, str):
+        raise ContractError("event kind must be a non-empty string")
     if kind not in EVENT_KINDS:
         raise ContractError(f"unsupported event kind: {kind!r}")
 
@@ -593,6 +773,17 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
 
     elif kind in {"decision-recorded", "decision-superseded"}:
         decision = _copy_json_object(event.get("decision", {}), "decision")
+        forbidden_fields = {
+            "revision",
+            "valid",
+            "confirmed_at",
+            "supersedes_decision_id",
+            "superseded_by",
+        }.intersection(decision)
+        if forbidden_fields:
+            raise ContractError(
+                "decision contains runtime-managed fields: " + ", ".join(sorted(forbidden_fields))
+            )
         decision_id = _required_string(decision, "decision_id", "decision")
         decision_key = _required_string(decision, "decision_key", "decision")
         _required_string(decision, "question", "decision")
@@ -603,11 +794,24 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
             phase in PHASES for phase in affected_phases
         ):
             raise ContractError("decision.affected_phases must contain known phases")
+        decision["decision_dependencies"] = _string_array(
+            decision.get("decision_dependencies", []), "decision.decision_dependencies"
+        )
         focus_field = decision.get("focus_field")
         focus_lock = session.get("focus_lock")
+        if decision_key in INPUT_DECISION_FIELDS and focus_field != decision_key:
+            raise ContractError("input decisions require a matching focus_field")
         if focus_field is not None:
-            if not isinstance(focus_field, str) or not isinstance(focus_lock, MutableMapping):
+            if (
+                not isinstance(focus_field, str)
+                or focus_field not in FOCUS_FIELDS
+                or not isinstance(focus_lock, MutableMapping)
+            ):
                 raise ContractError("decision.focus_field requires mutable focus_lock")
+            if focus_field in IMMUTABLE_FOCUS_FIELDS:
+                raise ContractError("decision cannot modify an immutable focus address or identity")
+            if decision_key != focus_field:
+                raise ContractError("decision_key must match focus_field")
             if focus_field == "output_path":
                 analysis_value = focus_lock.get("analysis_root")
                 decision["conclusion"] = _validate_bootstrap_output(
@@ -616,10 +820,48 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
                     Path(str(analysis_value)).resolve() if analysis_value is not None else None,
                     str(focus_lock.get("source_kind")),
                 )
+            elif focus_field == "output_language" and (
+                not isinstance(decision.get("conclusion"), str)
+                or not decision["conclusion"].strip()
+            ):
+                raise ContractError("output language conclusion must be a non-empty string")
+            elif focus_field == "requested_ref" and decision.get("conclusion") is not None and (
+                not isinstance(decision.get("conclusion"), str) or not decision["conclusion"]
+            ):
+                raise ContractError("requested ref conclusion must be a non-empty string or null")
+        pending = session.get("pending_question")
+        if isinstance(pending, Mapping):
+            expected_keys = {decision_key}
+            if kind == "decision-superseded":
+                expected_keys.add(f"supersede:{decision_key}")
+            if pending.get("decision_key") not in expected_keys:
+                raise ContractError("decision does not answer the pending question")
         existing = _valid_decision(session, decision_key)
+        exact_replay = (
+            kind == "decision-recorded"
+            and existing is not None
+            and existing.get("conclusion") == decision.get("conclusion")
+        )
+        if focus_field in {"output_path", "requested_ref"}:
+            resolution = focus_lock.get("input_resolution")
+            if (
+                isinstance(resolution, Mapping)
+                and resolution.get(focus_field) is True
+                and not exact_replay
+            ):
+                raise ContractError(
+                    "trusted input address changes require an explicit invalidating workflow"
+                )
         if kind == "decision-recorded":
             if existing is not None:
                 if existing.get("conclusion") == decision.get("conclusion"):
+                    if isinstance(pending, Mapping) and pending.get("decision_key") == decision_key:
+                        session["pending_question"] = None
+                        if focus_field in INPUT_DECISION_FIELDS:
+                            resolution = focus_lock.get("input_resolution")
+                            if isinstance(resolution, MutableMapping):
+                                resolution[focus_field] = True
+                        _touch_session(session)
                     return
                 raise PrerequisiteError(
                     "conflicting answer requires an explicit decision-superseded event"
@@ -657,7 +899,6 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
             resolution = focus_lock.get("input_resolution")
             if isinstance(resolution, MutableMapping) and focus_field in resolution:
                 resolution[focus_field] = True
-        pending = session.get("pending_question")
         if isinstance(pending, Mapping) and pending.get("decision_key") == decision_key:
             session["pending_question"] = None
         if kind == "decision-superseded":
@@ -678,25 +919,51 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
         _required_string(artifact, "status", "artifact")
         artifact_snapshot = artifact.get("snapshot_id")
         session_snapshot = session.get("snapshot_id")
+        if artifact.get("session_id") != session.get("session_id"):
+            raise ContractError("artifact.session_id must match the current session")
         if artifact_snapshot is not None and not isinstance(artifact_snapshot, str):
             raise ContractError("artifact.snapshot_id must be a string or null")
         if session_snapshot is not None and artifact_snapshot != session_snapshot:
             raise SnapshotDriftError("artifact snapshot does not match session")
-        if session_snapshot is None and artifact_snapshot is not None:
-            if artifact.get("artifact_type") != "snapshot":
-                raise SnapshotDriftError("cannot bind session from a non-snapshot artifact")
-            session["snapshot_id"] = artifact_snapshot
         registry = session.get("artifact_registry")
         if not isinstance(registry, MutableMapping):
             raise ContractError("session artifact_registry must be an object")
         if artifact_id in registry:
             raise ContractError(f"duplicate artifact_id: {artifact_id}")
-        artifact.setdefault("decision_dependencies", [])
-        artifact.setdefault("task_dependencies", [])
-        artifact.setdefault("role_dependencies", [])
+        if session_snapshot is None and artifact.get("artifact_type") != "snapshot":
+            raise PrerequisiteError("non-snapshot artifacts require an established snapshot")
+        artifact_revision = artifact.get("artifact_revision")
+        expected_revision = int(session.get("artifact_revision", -1)) + 1
+        if (
+            not isinstance(artifact_revision, int)
+            or isinstance(artifact_revision, bool)
+            or artifact_revision != expected_revision
+        ):
+            raise ContractError(
+                f"artifact.artifact_revision must equal next session revision {expected_revision}"
+            )
+        for dependency_field in (
+            "decision_dependencies",
+            "task_dependencies",
+            "role_dependencies",
+        ):
+            artifact[dependency_field] = _string_array(
+                artifact.get(dependency_field, []), f"artifact.{dependency_field}"
+            )
+        revision = artifact.get("revision", 1)
+        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
+            raise ContractError("artifact.revision must be a positive integer")
+        producing_phase = artifact.get("producing_phase")
+        if producing_phase is not None and producing_phase not in PHASES:
+            raise ContractError("artifact.producing_phase must be a known phase")
+        if session_snapshot is None and artifact_snapshot is not None:
+            if artifact.get("artifact_type") != "snapshot":
+                raise SnapshotDriftError("cannot bind session from a non-snapshot artifact")
         artifact.setdefault("session_id", session.get("session_id"))
-        artifact.setdefault("revision", 1)
+        artifact["revision"] = revision
         artifact.setdefault("recorded_at", _utc_now())
+        if session_snapshot is None and artifact_snapshot is not None:
+            session["snapshot_id"] = artifact_snapshot
         registry[artifact_id] = artifact
         if artifact.get("artifact_type") == "snapshot":
             focus_lock = session.get("focus_lock")
@@ -813,6 +1080,7 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
         review.update({"artifact_id": review_id, "artifact_type": "human_review", "status": "PENDING"})
         review.setdefault("session_id", session.get("session_id"))
         review.setdefault("snapshot_id", session.get("snapshot_id"))
+        review.setdefault("artifact_revision", int(session.get("artifact_revision", -1)) + 1)
         review.setdefault("decision_dependencies", [])
         review.setdefault("task_dependencies", [])
         review.setdefault("role_dependencies", [])
@@ -850,7 +1118,14 @@ def allowed_transition(session: Mapping[str, Any], target: str) -> list[str]:
         focus = session.get("focus_lock")
         resolution = focus.get("input_resolution") if isinstance(focus, Mapping) else None
         if isinstance(resolution, Mapping):
-            if not all(resolution.get(field) is True for field in ("output_path", "requested_ref", "output_language")):
+            if not all(
+                resolution.get(field) is True
+                or (
+                    _valid_decision(session, field) is not None
+                    and _valid_decision(session, field).get("conclusion") == focus.get(field)
+                )
+                for field in INPUT_DECISION_FIELDS
+            ):
                 errors.append("input confirmation is incomplete")
         elif not isinstance(focus, Mapping) or not focus.get("output_path") or not focus.get("output_language"):
             errors.append("input confirmation is incomplete")
@@ -901,7 +1176,9 @@ def allowed_transition(session: Mapping[str, Any], target: str) -> list[str]:
 def next_action(session: Mapping[str, Any]) -> dict[str, Any]:
     pending = session.get("pending_question")
     if isinstance(pending, Mapping):
-        return {"kind": "ANSWER_QUESTION", "question": _copy_json_object(pending, "question")}
+        pending_key = pending.get("decision_key")
+        if not isinstance(pending_key, str) or _valid_decision(session, pending_key) is None:
+            return {"kind": "ANSWER_QUESTION", "question": _copy_json_object(pending, "question")}
     tasks = session.get("task_registry")
     if isinstance(tasks, Mapping):
         for task in tasks.values():
@@ -919,7 +1196,9 @@ def next_action(session: Mapping[str, Any]) -> dict[str, Any]:
                         }
     if session.get("current_phase") == "INPUT_CONFIRMATION":
         focus = session.get("focus_lock")
-        question = _input_question(focus if isinstance(focus, Mapping) else {})
+        question = _input_question(
+            focus if isinstance(focus, Mapping) else {}, session
+        )
         if question is not None:
             return {"kind": "ASK_QUESTION", **question}
     current = session.get("current_phase")
@@ -936,15 +1215,28 @@ def invalidate_dependents(
     session: MutableMapping[str, Any], cause: Mapping[str, Any]
 ) -> list[str]:
     """Invalidate artifacts and tasks whose declared dependencies match the cause."""
+    if not isinstance(session, MutableMapping):
+        raise ContractError("session must be a mutable object")
+    session_errors = validate_session(session)
+    if session_errors:
+        raise ContractError("invalid session before invalidation: " + "; ".join(session_errors))
     if not isinstance(cause, Mapping):
         raise ContractError("invalidation cause must be an object")
-    decision_ids = set(cause.get("decision_ids", []))
-    task_ids = set(cause.get("task_ids", []))
+    _required_string(cause, "kind", "cause")
+    decision_ids = set(_string_array(cause.get("decision_ids", []), "cause.decision_ids"))
+    task_ids = set(_string_array(cause.get("task_ids", []), "cause.task_ids"))
+    affected_phases = _string_array(
+        cause.get("affected_phases", []), "cause.affected_phases"
+    )
+    if not all(phase in PHASES for phase in affected_phases):
+        raise ContractError("cause.affected_phases must contain known phases")
     role_ids = set()
     if cause.get("kind") == "placeholder-role-merged":
         role_ids.add(_required_string(cause, "placeholder_role_id", "cause"))
         _required_string(cause, "resolved_role_id", "cause")
     snapshot_id = cause.get("snapshot_id")
+    if snapshot_id is not None and (not isinstance(snapshot_id, str) or not snapshot_id):
+        raise ContractError("cause.snapshot_id must be a non-empty string or null")
     affected_artifacts: list[str] = []
     affected_tasks: list[str] = []
     artifacts = session.get("artifact_registry")
@@ -976,9 +1268,6 @@ def invalidate_dependents(
                 task["status"] = "STALE"
                 task["invalidated_at"] = _utc_now()
                 affected_tasks.append(str(task_id))
-    affected_phases = cause.get("affected_phases", [])
-    if not isinstance(affected_phases, list) or not all(phase in PHASES for phase in affected_phases):
-        raise ContractError("cause.affected_phases must contain known phases")
     if affected_phases and session.get("current_phase") in PHASES:
         earliest = min(affected_phases, key=PHASES.index)
         if PHASES.index(str(session["current_phase"])) > PHASES.index(earliest):
@@ -1001,15 +1290,16 @@ def append_checkpoint(session_root: Path, session: Mapping[str, Any]) -> None:
     errors = validate_session(session)
     if errors:
         raise ContractError("invalid checkpoint session: " + "; ".join(errors))
-    canonical = json.dumps(session, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     record = {
         "schema_version": SCHEMA_VERSION,
         "protocol_version": PROTOCOL_VERSION,
+        "session_id": session.get("session_id"),
         "snapshot_id": session.get("snapshot_id"),
         "artifact_revision": session.get("artifact_revision"),
-        "digest": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         "session": session,
     }
+    canonical = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    record["digest"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     prefix = b""
     checkpoint_path = root / "checkpoint.jsonl"
     try:
@@ -1042,11 +1332,38 @@ def append_checkpoint(session_root: Path, session: Mapping[str, Any]) -> None:
 def _checkpoint_session(record: Any) -> dict[str, Any] | None:
     if not isinstance(record, Mapping) or not isinstance(record.get("session"), Mapping):
         return None
-    session = _copy_json_object(record["session"], "checkpoint session")
-    canonical = json.dumps(session, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-    if record.get("digest") != digest or validate_session(session):
+    expected_fields = {
+        "schema_version",
+        "protocol_version",
+        "session_id",
+        "snapshot_id",
+        "artifact_revision",
+        "session",
+        "digest",
+    }
+    if set(record) != expected_fields:
         return None
+    session = _copy_json_object(record["session"], "checkpoint session")
+    unsigned = {key: value for key, value in record.items() if key != "digest"}
+    canonical = json.dumps(unsigned, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    if record.get("digest") != digest:
+        return None
+    if record.get("snapshot_id") != session.get("snapshot_id"):
+        raise SnapshotDriftError("checkpoint envelope snapshot does not match embedded session")
+    for field in (
+        "schema_version",
+        "protocol_version",
+        "session_id",
+        "artifact_revision",
+    ):
+        if record.get(field) != session.get(field):
+            raise ContractError(f"checkpoint envelope {field} does not match embedded session")
+    if record.get("schema_version") != SCHEMA_VERSION or record.get("protocol_version") != PROTOCOL_VERSION:
+        raise ContractError("checkpoint envelope version is unsupported")
+    errors = validate_session(session)
+    if errors:
+        raise ContractError("invalid checkpoint session: " + "; ".join(errors))
     return session
 
 
@@ -1082,8 +1399,8 @@ def resume_session(session_root: Path, snapshot: Mapping[str, Any]) -> dict[str,
             focus["snapshot_identity"] = snapshot_id
             focus["snapshot_stable"] = snapshot.get("stable_at_start", True)
         _touch_session(candidate)
-    save_session(root, candidate)
     append_checkpoint(root, candidate)
+    save_session(root, candidate)
     return candidate
 
 
@@ -2246,6 +2563,14 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
         error = _type_error(payload, field, Mapping)
         if error:
             errors.append(error)
+    focus_lock = payload.get("focus_lock")
+    if isinstance(focus_lock, Mapping):
+        resolution = focus_lock.get("input_resolution")
+        if resolution is not None and (
+            not isinstance(resolution, Mapping)
+            or any(resolution.get(field) not in {True, False} for field in INPUT_DECISION_FIELDS)
+        ):
+            errors.append("focus_lock.input_resolution: expected input-field booleans")
     for field in ("task_registry", "failure_registry", "artifact_registry"):
         registry = payload.get(field)
         if isinstance(registry, Mapping):
@@ -2261,28 +2586,69 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
         for key, task in tasks.items():
             if not isinstance(task, Mapping):
                 continue
-            if task.get("task_id") not in {None, key}:
+            if task.get("task_id") != key:
                 errors.append(f"task_registry.{key}.task_id: does not match registry key")
             if task.get("session_id") not in {None, session_id}:
                 errors.append(f"task_registry.{key}.session_id: does not match session")
             if snapshot_id is not None and task.get("snapshot_id") not in {None, snapshot_id}:
                 errors.append(f"task_registry.{key}.snapshot_id: does not match session")
-            if "status" in task and task.get("status") not in TASK_TRANSITIONS:
+            if task.get("status") not in TASK_TRANSITIONS:
                 errors.append(f"task_registry.{key}.status: unknown task status")
+            dependencies = task.get("decision_dependencies")
+            if not isinstance(dependencies, list) or not all(
+                isinstance(item, str) for item in dependencies
+            ):
+                errors.append(f"task_registry.{key}.decision_dependencies: expected string array")
             permissions = task.get("permissions")
             if permissions is not None and not isinstance(permissions, Mapping):
                 errors.append(f"task_registry.{key}.permissions: expected object")
+            elif isinstance(permissions, Mapping):
+                for permission_id, permission in permissions.items():
+                    if not isinstance(permission_id, str) or not permission_id:
+                        errors.append(f"task_registry.{key}.permissions: invalid key")
+                    if not isinstance(permission, Mapping):
+                        errors.append(
+                            f"task_registry.{key}.permissions.{permission_id}: expected object"
+                        )
+                        continue
+                    if permission.get("permission_id") != permission_id:
+                        errors.append(
+                            f"task_registry.{key}.permissions.{permission_id}: id mismatch"
+                        )
+                    if permission.get("task_id") != key:
+                        errors.append(
+                            f"task_registry.{key}.permissions.{permission_id}: task mismatch"
+                        )
+                    if permission.get("status") not in {"REQUESTED", "RESOLVED"}:
+                        errors.append(
+                            f"task_registry.{key}.permissions.{permission_id}: invalid status"
+                        )
     artifacts = payload.get("artifact_registry")
     if isinstance(artifacts, Mapping):
         for key, artifact in artifacts.items():
             if not isinstance(artifact, Mapping):
                 continue
-            if artifact.get("artifact_id") not in {None, key}:
+            if artifact.get("artifact_id") != key:
                 errors.append(f"artifact_registry.{key}.artifact_id: does not match registry key")
-            if artifact.get("session_id") not in {None, session_id}:
+            for field in ("artifact_type", "status"):
+                value = artifact.get(field)
+                if not isinstance(value, str) or not value:
+                    errors.append(f"artifact_registry.{key}.{field}: expected non-empty string")
+            if artifact.get("session_id") != session_id:
                 errors.append(f"artifact_registry.{key}.session_id: does not match session")
-            if snapshot_id is not None and artifact.get("snapshot_id") not in {None, snapshot_id}:
+            if "snapshot_id" not in artifact or (
+                snapshot_id is not None and artifact.get("snapshot_id") != snapshot_id
+            ):
                 errors.append(f"artifact_registry.{key}.snapshot_id: does not match session")
+            artifact_revision = artifact.get("artifact_revision")
+            if (
+                not isinstance(artifact_revision, int)
+                or isinstance(artifact_revision, bool)
+                or artifact_revision < 0
+            ):
+                errors.append(
+                    f"artifact_registry.{key}.artifact_revision: expected non-negative integer"
+                )
             for dependency_field in (
                 "decision_dependencies",
                 "task_dependencies",
@@ -2296,6 +2662,11 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
                     errors.append(
                         f"artifact_registry.{key}.{dependency_field}: expected string array"
                     )
+    failures = payload.get("failure_registry")
+    if isinstance(failures, Mapping):
+        for key, failure in failures.items():
+            if isinstance(failure, Mapping) and failure.get("failure_id") != key:
+                errors.append(f"failure_registry.{key}.failure_id: does not match registry key")
     for field in ("decisions", "degradations", "invalidations"):
         error = _type_error(payload, field, list)
         if error:
@@ -2308,9 +2679,9 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
     pending = payload.get("pending_question")
     if isinstance(pending, Mapping):
         for field in ("question_id", "decision_key", "prompt"):
-            error = _non_empty_string_error(pending, field)
-            if error:
-                errors.append(f"pending_question.{error}")
+            value = pending.get(field)
+            if not isinstance(value, str) or not value:
+                errors.append(f"pending_question.{field}: expected non-empty string")
     decisions = payload.get("decisions")
     if isinstance(decisions, list):
         decision_ids: set[str] = set()
@@ -2319,10 +2690,30 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
             if not isinstance(decision, Mapping):
                 continue
             prefix = f"decisions[{index}]"
-            for field in ("decision_id", "decision_key"):
+            for field in ("decision_id", "decision_key", "question", "confirmed_at"):
                 value = decision.get(field)
                 if not isinstance(value, str) or not value:
                     errors.append(f"{prefix}.{field}: expected non-empty string")
+            if "original_answer" not in decision or "conclusion" not in decision:
+                errors.append(f"{prefix}: missing answer or conclusion")
+            revision = decision.get("revision")
+            if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
+                errors.append(f"{prefix}.revision: expected positive integer")
+            if not isinstance(decision.get("valid"), bool):
+                errors.append(f"{prefix}.valid: expected boolean")
+            affected_phases = decision.get("affected_phases")
+            if not isinstance(affected_phases, list) or not all(
+                phase in PHASES for phase in affected_phases
+            ):
+                errors.append(f"{prefix}.affected_phases: expected known phase array")
+            dependencies = decision.get("decision_dependencies")
+            if not isinstance(dependencies, list) or not all(
+                isinstance(item, str) and item for item in dependencies
+            ):
+                errors.append(f"{prefix}.decision_dependencies: expected string array")
+            focus_field = decision.get("focus_field")
+            if focus_field is not None and focus_field not in FOCUS_FIELDS:
+                errors.append(f"{prefix}.focus_field: unknown focus field")
             decision_id = decision.get("decision_id")
             if isinstance(decision_id, str):
                 if decision_id in decision_ids:
@@ -2333,6 +2724,30 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
                 if decision_key in valid_keys:
                     errors.append(f"{prefix}.decision_key: multiple valid revisions")
                 valid_keys.add(decision_key)
+                if focus_field in INPUT_DECISION_FIELDS and isinstance(focus_lock, Mapping):
+                    resolution = focus_lock.get("input_resolution")
+                    if focus_lock.get(focus_field) != decision.get("conclusion"):
+                        errors.append(f"{prefix}.conclusion: does not match focus lock")
+                    if not isinstance(resolution, Mapping) or resolution.get(focus_field) is not True:
+                        errors.append(f"{prefix}: valid input decision is not resolved")
+    if isinstance(pending, Mapping) and pending.get("decision_key") in valid_keys:
+        errors.append("pending_question: valid decision must not be asked again")
+    invalidations = payload.get("invalidations")
+    if isinstance(invalidations, list):
+        for index, invalidation in enumerate(invalidations):
+            if not isinstance(invalidation, Mapping):
+                continue
+            prefix = f"invalidations[{index}]"
+            for field in ("invalidation_id", "recorded_at"):
+                value = invalidation.get(field)
+                if not isinstance(value, str) or not value:
+                    errors.append(f"{prefix}.{field}: expected non-empty string")
+            if not isinstance(invalidation.get("cause"), Mapping):
+                errors.append(f"{prefix}.cause: expected object")
+            for field in ("artifact_ids", "task_ids"):
+                value = invalidation.get(field)
+                if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                    errors.append(f"{prefix}.{field}: expected string array")
     return errors
 
 
@@ -2476,6 +2891,16 @@ def _run_self_test() -> None:
         raise ContractError("session protocol version does not match runtime")
     if set(session_schema.get("required", ())) != set(SESSION_REQUIRED_FIELDS):
         raise ContractError("session schema required fields do not match runtime")
+    if not {
+        "decision",
+        "pending_question",
+        "task",
+        "permission",
+        "artifact",
+        "failure",
+        "invalidation",
+    }.issubset(session_schema.get("$defs", {})):
+        raise ContractError("session schema nested definitions are incomplete")
     if graph_schema.get("properties", {}).get("schema_version", {}).get("const") != SCHEMA_VERSION:
         raise ContractError("graph schema version does not match runtime")
     if graph_schema.get("properties", {}).get("protocol_version", {}).get("const") != PROTOCOL_VERSION:
@@ -2518,6 +2943,24 @@ def _run_self_test() -> None:
             raise ContractError("Git allowlist self-test failed")
         if scan_manifest(project, [])["file_count"] != 1:
             raise ContractError("manifest self-test failed")
+        bootstrap_root = temporary_root / "bootstrap-session"
+        bootstrap = init_session(
+            {
+                "source_kind": "local",
+                "project_source": str(project),
+                "output_path": str(temporary_root / "feature-map.md"),
+                "output_language": "English",
+                "requested_ref": None,
+            },
+            bootstrap_root,
+        )
+        invalid_nested = dict(bootstrap)
+        invalid_nested["pending_question"] = {
+            "question_id": "missing-prompt",
+            "decision_key": "output_path",
+        }
+        if not validate_session(invalid_nested):
+            raise ContractError("nested session validator self-test failed")
 
 
 def _validate_internal_output(path: Path, addresses: Mapping[str, Any]) -> None:
@@ -2591,7 +3034,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return SUCCESS
         if args.command == "session-init":
-            session_payload = init_session(load_json(args.request), args.session_root)
+            request_payload = load_json(args.request)
+            _bootstrap_addresses(request_payload, args.session_root)
+            with session_lock(args.session_root, create=True):
+                session_payload = init_session(request_payload, args.session_root)
             print(
                 json.dumps(
                     {"command": args.command, "status": "PASS", "result": session_payload},
@@ -2601,7 +3047,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return SUCCESS
         if args.command == "session-status":
-            session_payload = load_session(args.session_root)
+            with session_lock(args.session_root):
+                session_payload = load_session(args.session_root)
             print(
                 json.dumps(
                     {"command": args.command, "status": "PASS", "result": session_payload},
@@ -2611,17 +3058,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return SUCCESS
         if args.command == "session-next":
-            session_payload = load_session(args.session_root)
-            action = next_action(session_payload)
-            if action.get("kind") == "ASK_QUESTION":
-                question = {key: value for key, value in action.items() if key != "kind"}
-                record_event(
-                    session_payload,
-                    {"kind": "question-opened", "question": question},
-                )
-                save_session(args.session_root, session_payload)
-                append_checkpoint(args.session_root, session_payload)
+            with session_lock(args.session_root):
+                session_payload = load_session(args.session_root)
                 action = next_action(session_payload)
+                if action.get("kind") == "ASK_QUESTION":
+                    question = {key: value for key, value in action.items() if key != "kind"}
+                    record_event(
+                        session_payload,
+                        {"kind": "question-opened", "question": question},
+                    )
+                    append_checkpoint(args.session_root, session_payload)
+                    save_session(args.session_root, session_payload)
+                    action = next_action(session_payload)
             print(
                 json.dumps(
                     {"command": args.command, "status": "PASS", "result": action},
@@ -2631,10 +3079,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return SUCCESS
         if args.command == "session-record":
-            session_payload = load_session(args.session_root)
-            record_event(session_payload, load_json(args.event))
-            save_session(args.session_root, session_payload)
-            append_checkpoint(args.session_root, session_payload)
+            with session_lock(args.session_root):
+                session_payload = load_session(args.session_root)
+                record_event(session_payload, load_json(args.event))
+                append_checkpoint(args.session_root, session_payload)
+                save_session(args.session_root, session_payload)
             print(
                 json.dumps(
                     {"command": args.command, "status": "PASS", "result": session_payload},
@@ -2644,8 +3093,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return SUCCESS
         if args.command == "session-checkpoint":
-            session_payload = load_session(args.session_root)
-            append_checkpoint(args.session_root, session_payload)
+            with session_lock(args.session_root):
+                session_payload = load_session(args.session_root)
+                append_checkpoint(args.session_root, session_payload)
             print(
                 json.dumps(
                     {
@@ -2658,14 +3108,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return SUCCESS
         if args.command == "session-transition":
-            session_payload = load_session(args.session_root)
-            transition_errors = allowed_transition(session_payload, args.to)
-            if transition_errors:
-                raise PrerequisiteError("; ".join(transition_errors))
-            session_payload["current_phase"] = args.to
-            _touch_session(session_payload)
-            save_session(args.session_root, session_payload)
-            append_checkpoint(args.session_root, session_payload)
+            with session_lock(args.session_root):
+                session_payload = load_session(args.session_root)
+                transition_errors = allowed_transition(session_payload, args.to)
+                if transition_errors:
+                    raise PrerequisiteError("; ".join(transition_errors))
+                session_payload["current_phase"] = args.to
+                _touch_session(session_payload)
+                append_checkpoint(args.session_root, session_payload)
+                save_session(args.session_root, session_payload)
             print(
                 json.dumps(
                     {"command": args.command, "status": "PASS", "result": session_payload},
@@ -2675,7 +3126,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return SUCCESS
         if args.command == "session-resume":
-            session_payload = resume_session(args.session_root, load_json(args.snapshot))
+            with session_lock(args.session_root):
+                session_payload = resume_session(args.session_root, load_json(args.snapshot))
             print(
                 json.dumps(
                     {"command": args.command, "status": "PASS", "result": session_payload},
@@ -2685,11 +3137,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return SUCCESS
         if args.command == "session-invalidate":
-            session_payload = load_session(args.session_root)
-            affected = invalidate_dependents(session_payload, load_json(args.cause))
-            _touch_session(session_payload)
-            save_session(args.session_root, session_payload)
-            append_checkpoint(args.session_root, session_payload)
+            with session_lock(args.session_root):
+                session_payload = load_session(args.session_root)
+                affected = invalidate_dependents(session_payload, load_json(args.cause))
+                _touch_session(session_payload)
+                append_checkpoint(args.session_root, session_payload)
+                save_session(args.session_root, session_payload)
             print(
                 json.dumps(
                     {
@@ -2742,6 +3195,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
         print(f"error: {exc}", file=sys.stderr)
+        return INVALID_INPUT
+    except (TypeError, ValueError, KeyError) as exc:
+        print(
+            json.dumps(
+                {"command": command_hint, "status": "INVALID_INPUT"},
+                sort_keys=True,
+            )
+        )
+        print(f"error: invalid nested contract: {exc}", file=sys.stderr)
         return INVALID_INPUT
 
 
