@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import stat as stat_module
 import subprocess
 import sys
 import tempfile
@@ -564,7 +565,7 @@ def classify_git_command(
     ):
         return "local-read"
     if command == "rev-parse" and len(arguments) == 3 and (
-        arguments[2] in {"HEAD", "--is-inside-work-tree", "--is-shallow-repository"}
+        arguments[2] in {"HEAD", "--is-inside-work-tree", "--is-shallow-repository", "--git-common-dir"}
         or arguments[2].endswith("^{commit}")
         or arguments[2].startswith("HEAD:")
     ):
@@ -575,7 +576,7 @@ def classify_git_command(
         return "local-read"
     if command == "submodule" and len(arguments) >= 3 and arguments[2] in {"status", "summary"}:
         return "local-read"
-    if command == "ls-files" and arguments[2:] in (["--stage"], ["-z"]):
+    if command == "ls-files" and arguments[2:] in (["--stage"], ["-z"], ["--stage", "-z"]):
         return "local-read"
     if command == "check-attr" and arguments[2:] == ["-z", "filter", "--stdin"]:
         return "local-read"
@@ -778,6 +779,52 @@ def _git(root: Path, *arguments: str, allow_failure: bool = False) -> str:
     return completed.stdout.strip() if completed.returncode == 0 else ""
 
 
+def _git_bytes(root: Path, *arguments: str, input_bytes: bytes | None = None) -> bytes:
+    if classify_git_command(("git", *arguments)) != "local-read":
+        raise ContractError(f"forbidden local Git command: {' '.join(arguments)}")
+    environment = dict(os.environ)
+    environment["GIT_CONFIG_GLOBAL"] = os.devnull
+    environment["GIT_CONFIG_NOSYSTEM"] = "1"
+    environment["LC_ALL"] = "C.UTF-8"
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(root), *arguments],
+            input=input_bytes,
+            check=True,
+            capture_output=True,
+            text=False,
+            env=environment,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ContractError(f"local Git inspection failed: {' '.join(arguments)}") from exc
+    return completed.stdout
+
+
+def _decode_git_path(value: bytes) -> str:
+    return value.decode("utf-8", errors="surrogateescape")
+
+
+def _tracked_index_entries(root: Path) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    for record in _git_bytes(root, "ls-files", "--stage", "-z").split(b"\0"):
+        if not record:
+            continue
+        header, separator, raw_path = record.partition(b"\t")
+        fields = header.split(b" ")
+        if not separator or len(fields) != 3:
+            raise ContractError("invalid NUL-delimited Git index record")
+        mode, object_id, stage = (field.decode("ascii", errors="strict") for field in fields)
+        entries.append(
+            {
+                "mode": mode,
+                "object_id": object_id.lower(),
+                "stage": stage,
+                "path": _decode_git_path(raw_path),
+            }
+        )
+    return entries
+
+
 def _git_ref_identity(root: Path, requested_ref: Any, commit_id: str) -> dict[str, str]:
     if requested_ref is not None:
         if not isinstance(requested_ref, str) or not requested_ref:
@@ -830,12 +877,15 @@ def _lfs_required(root: Path) -> bool:
 def _submodule_state(root: Path) -> list[dict[str, Any]]:
     states: list[dict[str, Any]] = []
     root_resolved = root.resolve()
-    stage_lines = _git(root, "ls-files", "--stage", allow_failure=True).splitlines()
-    gitlinks: list[tuple[str, str]] = []
-    for line in stage_lines:
-        match = re.fullmatch(r"160000 ([0-9a-fA-F]{40,64}) 0\t(.+)", line)
-        if match:
-            gitlinks.append((match.group(2), match.group(1).lower()))
+    common_raw = _git_bytes(root, "rev-parse", "--git-common-dir").strip()
+    common_text = _decode_git_path(common_raw)
+    common_dir = (root / common_text).resolve() if not Path(common_text).is_absolute() else Path(common_text).resolve()
+    modules_root = (common_dir / "modules").resolve()
+    gitlinks = [
+        (entry["path"], entry["object_id"])
+        for entry in _tracked_index_entries(root)
+        if entry["mode"] == "160000" and entry["stage"] == "0"
+    ]
     for path, target in sorted(gitlinks):
         relative = Path(path)
         candidate = root / relative
@@ -844,13 +894,29 @@ def _submodule_state(root: Path) -> list[dict[str, Any]]:
             resolved.relative_to(root_resolved)
         except (OSError, ValueError):
             raise ContractError(f"submodule path escapes analysis_root: {path}")
-        if relative.is_absolute() or ".." in relative.parts or candidate.is_symlink():
+        if relative.is_absolute() or ".." in relative.parts or _path_has_reparse(root, candidate):
             raise ContractError(f"submodule path is unsafe: {path}")
-        actual = (
-            _git(candidate, "rev-parse", "HEAD", allow_failure=True)
-            if (candidate / ".git").exists()
-            else ""
-        )
+        git_entry = candidate / ".git"
+        actual = ""
+        if git_entry.exists() or git_entry.is_symlink():
+            if _is_reparse(git_entry) or not git_entry.is_file():
+                raise ContractError(f"submodule gitdir is not a safe gitdir file: {path}")
+            try:
+                git_text = git_entry.read_text(encoding="utf-8", errors="surrogateescape").strip()
+            except OSError as exc:
+                raise ContractError(f"cannot read submodule gitdir: {path}") from exc
+            if not git_text.startswith("gitdir:"):
+                raise ContractError(f"submodule gitdir file is invalid: {path}")
+            gitdir_value = git_text.split(":", 1)[1].strip()
+            gitdir = (candidate / gitdir_value).resolve()
+            expected_gitdir = (modules_root / relative).resolve()
+            try:
+                gitdir.relative_to(modules_root)
+            except ValueError:
+                raise ContractError(f"submodule gitdir escapes parent modules: {path}")
+            if gitdir != expected_gitdir:
+                raise ContractError(f"submodule gitdir does not match gitlink path: {path}")
+            actual = _git(candidate, "rev-parse", "HEAD", allow_failure=True)
         states.append(
             {
                 "path": path,
@@ -863,38 +929,67 @@ def _submodule_state(root: Path) -> list[dict[str, Any]]:
     return states
 
 
+def _is_reparse(path: Path) -> bool:
+    try:
+        details = path.stat(follow_symlinks=False)
+    except OSError:
+        return False
+    attributes = getattr(details, "st_file_attributes", 0)
+    return stat_module.S_ISLNK(details.st_mode) or bool(attributes & 0x400)
+
+
+def _path_has_reparse(root: Path, candidate: Path) -> bool:
+    current = root
+    try:
+        parts = candidate.relative_to(root).parts
+    except ValueError:
+        return True
+    for part in parts:
+        current = current / part
+        if _is_reparse(current):
+            return True
+    return False
+
+
 def _lfs_state(root: Path) -> dict[str, Any]:
-    tracked = [path for path in _git(root, "ls-files", "-z").split("\0") if path]
+    index_entries = [
+        entry for entry in _tracked_index_entries(root) if entry["stage"] == "0"
+    ]
+    tracked = [entry["path"] for entry in index_entries]
+    modes = {entry["path"]: entry["mode"] for entry in index_entries}
     lfs_paths: list[str] = []
     if tracked:
-        command = ["git", "-C", str(root), "check-attr", "-z", "filter", "--stdin"]
-        environment = dict(os.environ)
-        environment["GIT_CONFIG_GLOBAL"] = os.devnull
-        environment["GIT_CONFIG_NOSYSTEM"] = "1"
-        try:
-            completed = subprocess.run(
-                command,
-                input="\0".join(tracked) + "\0",
-                check=True,
-                capture_output=True,
-                text=True,
-                env=environment,
-            )
-        except (OSError, subprocess.CalledProcessError) as exc:
-            raise ContractError("Git attribute inspection failed") from exc
-        fields = completed.stdout.split("\0")
+        encoded_paths = b"\0".join(
+            path.encode("utf-8", errors="surrogateescape") for path in tracked
+        ) + b"\0"
+        fields = _git_bytes(
+            root,
+            "check-attr",
+            "-z",
+            "filter",
+            "--stdin",
+            input_bytes=encoded_paths,
+        ).split(b"\0")
         for index in range(0, len(fields) - 2, 3):
-            path, attribute, value = fields[index : index + 3]
-            if attribute == "filter" and value == "lfs":
-                lfs_paths.append(path)
+            raw_path, attribute, value = fields[index : index + 3]
+            if attribute == b"filter" and value == b"lfs":
+                lfs_paths.append(_decode_git_path(raw_path))
     required = bool(lfs_paths)
     pointers: list[str] = []
     hydrated: list[str] = []
     missing: list[str] = []
+    unsupported: list[str] = []
     files: list[dict[str, str]] = []
     for relative in sorted(lfs_paths):
         path = root / relative
-        if not path.is_file():
+        index_mode = modes.get(relative, "")
+        if index_mode == "120000" or _is_reparse(path):
+            state = "symlink-unsupported"
+            unsupported.append(relative)
+        elif not index_mode.startswith("100"):
+            state = "unsupported"
+            unsupported.append(relative)
+        elif not path.exists():
             state = "missing"
             missing.append(relative)
         else:
@@ -925,6 +1020,7 @@ def _lfs_state(root: Path) -> dict[str, Any]:
         "pointer_files": sorted(pointers),
         "hydrated_files": sorted(hydrated),
         "missing_files": sorted(missing),
+        "unsupported_files": sorted(unsupported),
         "files": files,
         "content_state": content_state,
     }

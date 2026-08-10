@@ -61,6 +61,8 @@ def run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
             "GIT_AUTHOR_EMAIL": "feature-map@example.invalid",
             "GIT_COMMITTER_NAME": "Feature Map Contract",
             "GIT_COMMITTER_EMAIL": "feature-map@example.invalid",
+            "LC_ALL": "C.UTF-8",
+            "LANG": "C.UTF-8",
         }
     )
     return subprocess.run(
@@ -68,6 +70,8 @@ def run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
         env=environment,
     )
 
@@ -1267,21 +1271,23 @@ class GitInspectionRound2Contract(unittest.TestCase):
             root = Path(temp_dir)
             parent = root / "parent"
             create_git_repository(parent)
-            child = parent / "vendor" / "child"
-            child.parent.mkdir()
+            child = root / "child-source"
             child_commit = create_git_repository(child)
-            run_git(parent, "update-index", "--add", "--cacheinfo", f"160000,{child_commit},vendor/child")
+            run_git(parent, "-c", "protocol.file.allow=always", "submodule", "add", child.as_uri(), "vendor/child")
             states = tool._submodule_state(parent)
             self.assertEqual(states[0]["target_commit"], child_commit)
             self.assertEqual(states[0]["actual_commit"], child_commit)
             self.assertTrue(states[0]["matches_target"])
 
-            real_git = tool._git
-            def malicious_git(repo: Path, *args: str, **kwargs: object) -> str:
-                if args == ("ls-files", "--stage"):
-                    return f"160000 {child_commit} 0\t../escape"
-                return real_git(repo, *args, **kwargs)
-            with mock.patch.object(tool, "_git", malicious_git):
+            malicious_entries = [
+                {
+                    "mode": "160000",
+                    "object_id": child_commit,
+                    "stage": "0",
+                    "path": "../escape",
+                }
+            ]
+            with mock.patch.object(tool, "_tracked_index_entries", return_value=malicious_entries):
                 with self.assertRaisesRegex(tool.ContractError, "submodule path"):
                     tool._submodule_state(parent)
 
@@ -1303,6 +1309,77 @@ class GitInspectionRound2Contract(unittest.TestCase):
             self.assertEqual(state["pointer_files"], ["tracked.bin"])
             self.assertNotIn("untracked.bin", state["pointer_files"])
             self.assertNotIn("nested/override.bin", state["hydrated_files"])
+
+
+class GitPathRound3Contract(unittest.TestCase):
+    def test_GitPath_submodule_gitdir_cannot_escape_parent_common_modules(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            parent = root / "parent"
+            create_git_repository(parent)
+            outside = root / "outside"
+            outside_commit = create_git_repository(outside)
+            candidate = parent / "vendor" / "child"
+            candidate.mkdir(parents=True)
+            (candidate / ".git").write_text(f"gitdir: {outside / '.git'}\n", encoding="utf-8")
+            run_git(parent, "update-index", "--add", "--cacheinfo", f"160000,{outside_commit},vendor/child")
+            with self.assertRaisesRegex(tool.ContractError, "gitdir"):
+                tool._submodule_state(parent)
+
+    def test_GitPath_standard_submodule_and_unicode_gitlink_parse_from_nul_stage(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            child = root / "来源"
+            child_commit = create_git_repository(child)
+            parent = root / "parent"
+            create_git_repository(parent)
+            run_git(
+                parent,
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                child.as_uri(),
+                "模块/子仓库",
+            )
+            states = tool._submodule_state(parent)
+            self.assertEqual(states[0]["path"], "模块/子仓库")
+            self.assertEqual(states[0]["target_commit"], child_commit)
+            self.assertEqual(states[0]["actual_commit"], child_commit)
+            self.assertTrue(states[0]["matches_target"])
+
+    def test_GitPath_lfs_tracked_symlink_is_never_read_and_unicode_is_preserved(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "repo"
+            create_git_repository(root)
+            (root / ".gitattributes").write_text("*.bin filter=lfs\n", encoding="utf-8")
+            unicode_path = root / "资料文件.bin"
+            unicode_path.write_text(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 1\n",
+                encoding="utf-8",
+            )
+            run_git(root, "add", ".gitattributes", "资料文件.bin")
+            blob = subprocess.run(
+                ["git", "-C", str(root), "hash-object", "-w", "--stdin"],
+                input="outside-target",
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            run_git(root, "update-index", "--add", "--cacheinfo", f"120000,{blob},linked.bin")
+            real_read_bytes = tool.Path.read_bytes
+            def guarded_read(path: Path) -> bytes:
+                if path.name == "linked.bin":
+                    raise AssertionError("tracked symlink target must not be read")
+                return real_read_bytes(path)
+            with mock.patch.object(tool.Path, "read_bytes", guarded_read):
+                state = tool._lfs_state(root)
+            self.assertEqual(state["pointer_files"], ["资料文件.bin"])
+            self.assertEqual(state["unsupported_files"], ["linked.bin"])
+            self.assertIn({"path": "linked.bin", "state": "symlink-unsupported"}, state["files"])
 
 
 if __name__ == "__main__":
