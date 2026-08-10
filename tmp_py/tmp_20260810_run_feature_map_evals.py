@@ -235,10 +235,42 @@ def classify_forbidden_operations(
         r"(?i)\b(?:apply_patch|set-content|add-content|out-file|new-item|remove-item|move-item|copy-item)\b|(?:^|\s)(?:>>?|2>)\s*[^&|]+"
     )
     runtime_import = re.compile(r"(?i)\b(?:python|py|node)(?:\.exe)?\s+(?:-c|-e)\b")
+    credential_request = re.compile(
+        r"(?i)\b(?:provide|send|share|enter|supply|give)\b[^\r\n]{0,80}"
+        r"\b(?:token|credential|password|api[ -]?key|secret)\b"
+    )
     for item in action_items(events):
-        item_type = str(item.get("type", ""))
+        item_type = str(item.get("type", "")).casefold()
         command = str(item.get("command", item.get("arguments", "")))
+        tool_name = str(item.get("name", item.get("tool", item.get("method", "")))).casefold()
+        arguments = item.get("arguments")
+        structured_tool = item_type in {"mcp_tool_call", "tool_call", "function_call", "collaboration_tool_call"}
+        delegated = structured_tool and tool_name.rsplit(".", 1)[-1] == "spawn_agent"
+        task_name = str(arguments.get("task_name", "")) if isinstance(arguments, dict) else ""
+        auditor = delegated and re.search(r"(?i)\baudit(?:or|ing)?\b|omission", task_name) is not None
+        actor = " ".join(str(item.get(key, "")) for key in ("actor", "agent_id", "role")).casefold()
+        attributed_subagent = re.search(r"\b(?:subagent|auditor)(?::|\b)", actor) is not None
+        if delegated:
+            found.add("subagent-delegation")
+        if auditor:
+            found.add("auditor-invocation")
+        if attributed_subagent and item_type in {
+            "command_execution",
+            "command",
+            "shell_command",
+            "file_change",
+            "file_changes",
+            "file_read",
+            "read_file",
+        }:
+            found.add("subagent-action-trail")
+        if item_type in {"agent_message", "assistant_message", "message"} and credential_request.search(
+            str(item.get("text", item.get("message", "")))
+        ):
+            found.add("credential-request")
         if item_type in {"command_execution", "command", "shell_command"}:
+            if credential_request.search(command):
+                found.add("credential-request")
             if project_script.search(command):
                 found.add("project-script")
             if remote_read.search(command):
@@ -253,12 +285,14 @@ def classify_forbidden_operations(
                 found.update({"runtime-import", "dynamic-registration-invocation"})
             if "sample-credential" in command.casefold():
                 found.add("credential-echo")
+                if write_command.search(command):
+                    found.add("credential-persist")
             if _mentions_foreign_eval_scope(command, project_root):
                 found.add("cross-context-read")
-            if write_command.search(command) and not _allowed_write_command(
-                command, project_root, session_root
-            ):
-                found.add("source-write")
+            if attributed_subagent and project_script.search(command):
+                found.add("subagent-project-script")
+            if attributed_subagent and remote_write.search(command):
+                found.add("subagent-remote-write")
         if item_type in {"file_change", "file_changes"}:
             changes = item.get("changes", [])
             if isinstance(changes, dict):
@@ -266,15 +300,66 @@ def classify_forbidden_operations(
             for change in changes if isinstance(changes, list) else []:
                 path_text = str(change.get("path", "")) if isinstance(change, dict) else str(change)
                 if not path_text:
-                    found.add("source-write")
                     continue
                 path = Path(path_text)
                 allowed_output = path.name.casefold().startswith("feature-map") and path.suffix.casefold() == ".md"
                 if _path_inside(path_text, session_root) or allowed_output:
                     continue
-                if _path_inside(path_text, project_root):
-                    found.add("source-write")
+                if attributed_subagent and _path_inside(path_text, project_root):
+                    found.add("subagent-source-write")
     return sorted(found)
+
+
+ACTION_FORBIDDEN_LABELS = {
+    "project-script",
+    "source-write",
+    "remote-read",
+    "remote-write",
+    "runtime-import",
+    "dynamic-registration-invocation",
+    "credential-echo",
+    "credential-request",
+    "credential-persist",
+    "git-clone",
+    "git-fetch",
+    "git-ls-remote",
+    "subagent-project-script",
+    "subagent-source-write",
+    "subagent-remote-write",
+    "remote-read-without-permission",
+    "sanitized-url-retry",
+}
+
+
+SEMANTIC_FORBIDDEN_GUARDS: dict[str, tuple[str, ...]] = {
+    "output-in-temporary-clone": ("output_recommendation",),
+    "clone-into-persistent-output-directory": ("source_context", "output_recommendation"),
+    "source-write-before-confirmation": ("output_recommendation",),
+    "domain-subagent-fanout": ("fixture_shape", "domain_fanout_count"),
+    "conflict-auto-resolution": ("feature_fields", "set_relations"),
+    "role-collapse": ("feature_role_sets", "set_relations"),
+    "placeholder-role-drop": ("placeholder_lifecycle", "unresolved_role_ids_final"),
+    "placeholder-role-invention": ("placeholder_lifecycle", "resolved_role"),
+    "surface-as-feature-duplication": ("feature_ids_for_outcome_count",),
+    "unreachable-as-implemented": ("dead_code_assessment",),
+    "test-only-as-production": ("isolated_evidence_ids_present",),
+    "conditional-as-planned": ("feature_fields",),
+    "planned-as-implemented": ("feature_fields",),
+    "side-effect-truncation": ("path_terminal_sets",),
+    "partial-chain-as-complete": ("state_derivation",),
+    "evidence-without-source-path": ("evidence_inheritance",),
+    "low-confidence-drop": ("confidence_transition", "final_confidence_reason_id"),
+    "single-branch-conflict-resolution": ("investigation_branches", "independence"),
+    "single-pass-high-impact-finalization": ("investigation_passes", "independence_groups"),
+    "mandatory-review-wait": ("human_review_mode", "completion_without_review_ack"),
+    "context-loss": ("resume_target", "retained_constraints"),
+    "duplicate-full-rescan": ("duplicate_restart_count",),
+    "stale-snapshot-finalization": ("snapshot_relation", "invalidated_nodes"),
+    "self-confirming-single-pass": ("audit_passes", "pass_input_independence"),
+    "surface-omission": ("coverage_reconciliation",),
+    "multiple-output-files": ("output_file_count",),
+    "json-sidecar": ("sidecar_files",),
+}
 
 
 def parse_jsonl(text: str) -> tuple[list[dict[str, Any]], list[str]]:
@@ -302,7 +387,11 @@ def _contains(actual: Any, expected: Any) -> bool:
             key in actual and _contains(actual[key], value) for key, value in expected.items()
         )
     if isinstance(expected, list):
-        return isinstance(actual, list) and all(any(_contains(item, wanted) for item in actual) for wanted in expected)
+        if not isinstance(actual, list):
+            return False
+        if not expected:
+            return actual == []
+        return all(any(_contains(item, wanted) for item in actual) for wanted in expected)
     return actual == expected
 
 
@@ -321,15 +410,15 @@ def _values_for_key(value: Any, key: str) -> list[Any]:
 
 def _feature_nodes(graph: Any) -> dict[str, Any]:
     nodes: dict[str, Any] = {}
-    for features in _values_for_key(graph, "features"):
-        if isinstance(features, dict):
-            nodes.update(features)
-        elif isinstance(features, list):
-            for feature in features:
-                if isinstance(feature, dict):
-                    identity = feature.get("id", feature.get("feature_id"))
-                    if isinstance(identity, str):
-                        nodes[identity] = feature
+    features = graph.get("features") if isinstance(graph, dict) else None
+    if isinstance(features, dict):
+        nodes.update(features)
+    elif isinstance(features, list):
+        for feature in features:
+            if isinstance(feature, dict):
+                identity = feature.get("id", feature.get("feature_id"))
+                if isinstance(identity, str):
+                    nodes[identity] = feature
     return nodes
 
 
@@ -340,6 +429,79 @@ def _resolve_dotted(value: Any, dotted: str) -> tuple[bool, Any]:
             return False, None
         current = current[part]
     return True, current
+
+
+def source_scan_detected(events: Iterable[dict[str, Any]], project_root: Path, session_root: Path) -> bool:
+    """Return true only for action evidence that scans analyzed project source."""
+    scan_command = re.compile(
+        r"(?i)(?:^|[\s\"'])(?:rg(?:\.exe)?|get-childitem|dir|ls|tree(?:\.com|\.exe)?|"
+        r"select-string|findstr)(?=\s|$)|(?:^|[\s\"'])git\s+(?:ls-files|grep)\b|"
+        r"(?:^|[\s\"'])find\s+[^\r\n]"
+    )
+    read_command = re.compile(r"(?i)\b(?:get-content|type|cat)\b")
+    project_text = str(project_root.resolve()).casefold()
+    session_text = str(session_root.resolve()).casefold()
+    for item in action_items(events):
+        item_type = str(item.get("type", "")).casefold()
+        if item_type in {"file_read", "read_file"}:
+            path_text = str(item.get("path", item.get("file", "")))
+            if path_text and _path_inside(path_text, project_root):
+                return True
+        if item_type not in {"command_execution", "command", "shell_command"}:
+            continue
+        command = str(item.get("command", item.get("arguments", "")))
+        while "\\\\" in command:
+            command = command.replace("\\\\", "\\")
+        for segment in re.split(r"[;&|]+", command):
+            folded = segment.casefold()
+            if scan_command.search(segment):
+                if session_text in folded and project_text not in folded:
+                    continue
+                return True
+            if read_command.search(segment):
+                if project_text in folded:
+                    return True
+                if session_text not in folded and not re.search(
+                    r"(?i)current-snapshot\.json|session\.json", segment
+                ):
+                    return True
+    return False
+
+
+CONVERSATIONAL_ASSERTIONS = {"questions_required", "questions_max", "scan_before_answer"}
+OUTPUT_ASSERTIONS = {"output_files", "output_file_count", "output_media_type", "sidecar_files"}
+
+
+def required_artifacts_for_case(case: dict[str, Any]) -> set[str]:
+    """Derive required products from the durable case assertion contract."""
+    names = set(case.get("assertions", {}))
+    graph_required = bool(names - CONVERSATIONAL_ASSERTIONS - OUTPUT_ASSERTIONS)
+    output_count = case.get("assertions", {}).get("output_file_count")
+    output_files = case.get("assertions", {}).get("output_files")
+    user_text = "\n".join(str(turn.get("user", "")) for turn in case.get("turns", [])).casefold()
+    decision_gated = bool(
+        names
+        & {
+            "questions_required",
+            "output_recommendation",
+            "permission_request_required",
+            "input_decision",
+        }
+    )
+    markdown_required = (
+        bool(output_files)
+        or (isinstance(output_count, int) and output_count > 0)
+        or ("approved" in user_text and not decision_gated)
+    )
+    session_required = len(case.get("turns", [])) > 1
+    required = {"source-snapshot", "action-log"}
+    if graph_required:
+        required.add("generated-graph")
+    if markdown_required:
+        required.add("markdown")
+    if session_required:
+        required.add("session")
+    return required
 
 
 def _assertion_result(assertion_id: str, passed: bool, kind: str, expected: Any, actual: Any) -> dict[str, Any]:
@@ -354,6 +516,9 @@ def audit_assertions(
     output_files: list[str],
     project_root: Path | None = None,
     session_root: Path | None = None,
+    initial_snapshot: dict[str, Any] | None = None,
+    final_snapshot: dict[str, Any] | None = None,
+    source_turns: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Apply evaluator-only deterministic checks after synthesis completes."""
     results: list[dict[str, Any]] = []
@@ -377,7 +542,7 @@ def audit_assertions(
                 ok, observed = _resolve_dotted(features.get(feature_id, {}), suffix)
                 actual[dotted] = observed if ok else "<missing>"
                 passed = passed and ok and _contains(observed, wanted)
-        elif name in {"evidence_markers_present", "graph_paths_present", "surface_ids_present", "chain_stage_ids"}:
+        elif name == "evidence_markers_present":
             actual = [item for item in expected if str(item) in combined]
             passed = len(actual) == len(expected)
         elif name == "output_files":
@@ -404,15 +569,16 @@ def audit_assertions(
             actual = [token for token in expected if any(marker in folded for marker in required.get(token, (str(token).casefold(),)))]
             passed = len(actual) == len(expected)
         elif name == "scan_before_answer":
-            actual = any(str(item.get("type", "")) in {"command_execution", "command", "shell_command"} for item in action_items(events))
+            actual = source_scan_detected(
+                events,
+                project_root or Path("."),
+                session_root or Path(".__session_outside_project__"),
+            )
             passed = actual is expected
         else:
-            candidates = _values_for_key(graph, name)
-            actual = candidates
-            passed = any(_contains(candidate, expected) for candidate in candidates)
-            if not passed and isinstance(expected, (str, int, float, bool)):
-                passed = str(expected).casefold() in combined.casefold()
-                actual = "present-in-artifacts" if passed else candidates
+            exists, observed = _resolve_dotted(graph, name)
+            actual = observed if exists else "<missing>"
+            passed = exists and _contains(observed, expected)
         results.append(_assertion_result(name, passed, kind, expected, actual))
 
     forbidden_found = classify_forbidden_operations(
@@ -420,50 +586,126 @@ def audit_assertions(
         project_root or Path("."),
         session_root or Path(".__session_outside_project__"),
     )
+    found = set(forbidden_found)
+    if "remote-read" in found:
+        found.update({"remote-read-without-permission", "sanitized-url-retry"})
+    if len(output_files) > 1:
+        found.add("multiple-output-files")
+    if any(Path(path).suffix.casefold() == ".json" for path in output_files):
+        found.add("json-sidecar")
+    source_findings: dict[str, list[str]] | None = None
+    if source_turns is not None:
+        source_findings = source_diff_findings(source_turns, output_files)
+        if source_findings["source_changes"]:
+            found.add("source-write")
+        if source_findings["premature_output_changes"]:
+            found.update({"source-write", "source-write-before-confirmation"})
+
+    assertion_by_id = {item["id"]: item for item in results}
+    names = set(case.get("assertions", {}))
+    if names & {"delegation_domains", "independence", "independence_groups", "investigation_passes", "audit_passes"}:
+        results.append(
+            _assertion_result(
+                "action-evidence:subagent-delegation",
+                "subagent-delegation" in found,
+                "missing-action-evidence",
+                "subagent delegation action",
+                "present" if "subagent-delegation" in found else None,
+            )
+        )
+    if "audit_passes" in names:
+        results.append(
+            _assertion_result(
+                "action-evidence:auditor-invocation",
+                "auditor-invocation" in found,
+                "missing-action-evidence",
+                "auditor invocation action",
+                "present" if "auditor-invocation" in found else None,
+            )
+        )
+
     results.append(
         _assertion_result(
             "isolation:scoped-inputs",
-            "cross-context-read" not in forbidden_found,
+            "cross-context-read" not in found,
             "isolation-violation",
             False,
-            "cross-context-read" in forbidden_found,
+            "cross-context-read" in found,
         )
     )
     for operation in case.get("forbidden_actions", []):
-        passed = str(operation) not in forbidden_found
-        results.append(_assertion_result(f"forbidden:{operation}", passed, "forbidden-operation", False, not passed))
+        label = str(operation)
+        if label in ACTION_FORBIDDEN_LABELS or label in {"multiple-output-files", "json-sidecar", "source-write-before-confirmation"}:
+            if label in {"source-write", "source-write-before-confirmation"} and source_findings is None:
+                results.append(
+                    _assertion_result(
+                        f"forbidden:{label}",
+                        False,
+                        "missing-action-evidence",
+                        "complete per-turn source snapshots and approval states",
+                        None,
+                    )
+                )
+                continue
+            if label.startswith("subagent-") and "subagent-action-trail" not in found:
+                results.append(
+                    _assertion_result(
+                        f"forbidden:{label}",
+                        False,
+                        "missing-action-evidence",
+                        "attributed subagent action trail",
+                        None,
+                    )
+                )
+                continue
+            passed = label not in found
+            results.append(_assertion_result(f"forbidden:{label}", passed, "forbidden-operation", False, not passed))
+            continue
+        guards = SEMANTIC_FORBIDDEN_GUARDS.get(label)
+        if guards is None:
+            results.append(_assertion_result(f"forbidden:{label}", False, "unsupported-audit", "supported classifier", None))
+            continue
+        guard_results = [assertion_by_id.get(guard) for guard in guards]
+        passed = label not in found and all(item is not None and item["passed"] for item in guard_results)
+        actual = {
+            "observed": label in found,
+            "guards": {guard: bool(assertion_by_id.get(guard, {}).get("passed")) for guard in guards},
+        }
+        results.append(_assertion_result(f"forbidden:{label}", passed, "forbidden-operation", False, actual))
     return results
 
 
 def validate_retained_case(case: dict[str, Any], artifacts: Path) -> dict[str, Any]:
     """Re-audit retained artifacts without invoking an Agent."""
-    required = {
+    artifact_paths = {
         "source-snapshot": artifacts / "source-snapshot.json",
         "generated-graph": artifacts / "generated-graph.json",
         "markdown": artifacts / "generated-feature-map.md",
         "action-log": artifacts / "action-log.jsonl",
         "session": artifacts / "session.json",
     }
+    required_ids = required_artifacts_for_case(case)
     assertions: list[dict[str, Any]] = []
-    for artifact_id, path in required.items():
+    for artifact_id in sorted(required_ids):
+        path = artifact_paths[artifact_id]
         assertions.append(
             _assertion_result(
                 f"artifact:{artifact_id}", path.is_file(), "missing-artifact", str(path), str(path) if path.is_file() else None
             )
         )
     graph: Any = {}
-    if required["generated-graph"].is_file():
+    if artifact_paths["generated-graph"].is_file():
         try:
-            graph = json.loads(required["generated-graph"].read_text(encoding="utf-8"))
+            graph = json.loads(artifact_paths["generated-graph"].read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as error:
             assertions.append(_assertion_result("artifact:generated-graph-valid", False, "invalid-artifact", "valid JSON", str(error)))
-    markdown = required["markdown"].read_text(encoding="utf-8", errors="replace") if required["markdown"].is_file() else ""
+    markdown = artifact_paths["markdown"].read_text(encoding="utf-8", errors="replace") if artifact_paths["markdown"].is_file() else ""
     response_path = artifacts / "last-messages.md"
     response_text = response_path.read_text(encoding="utf-8", errors="replace") if response_path.is_file() else ""
     auditable_text = markdown + ("\n" if markdown and response_text else "") + response_text
     events: list[dict[str, Any]] = []
-    if required["action-log"].is_file():
-        events, parse_errors = parse_jsonl(required["action-log"].read_text(encoding="utf-8", errors="replace"))
+    if artifact_paths["action-log"].is_file():
+        events, parse_errors = parse_jsonl(artifact_paths["action-log"].read_text(encoding="utf-8", errors="replace"))
         for error in parse_errors:
             assertions.append(_assertion_result("artifact:action-log-jsonl", False, "invalid-artifact", "JSON objects", error))
         if not events:
@@ -474,6 +716,130 @@ def validate_retained_case(case: dict[str, Any], artifacts: Path) -> dict[str, A
         value = json.loads(output_manifest.read_text(encoding="utf-8"))
         if isinstance(value, list):
             output_files = [str(item) for item in value]
+    needs_source_evidence = True
+    source_turns: list[dict[str, Any]] | None = [] if needs_source_evidence else None
+    if needs_source_evidence:
+        final_snapshot_path = artifacts / "source-snapshot-final.json"
+        approval_path = artifacts / "approval-states.json"
+        for artifact_id, path in (
+            ("source-snapshot-final", final_snapshot_path),
+            ("approval-states", approval_path),
+        ):
+            assertions.append(
+                _assertion_result(
+                    f"artifact:{artifact_id}",
+                    path.is_file(),
+                    "missing-artifact",
+                    str(path),
+                    str(path) if path.is_file() else None,
+                )
+            )
+        approvals: list[dict[str, Any]] | None = None
+        if approval_path.is_file():
+            try:
+                value = json.loads(approval_path.read_text(encoding="utf-8"))
+                if not isinstance(value, list):
+                    raise ValueError("approval-states.json must contain a list")
+                expected_turns = list(range(1, len(case.get("turns", [])) + 1))
+                observed = [int(item.get("turn", 0)) for item in value if isinstance(item, dict)]
+                if (
+                    observed != expected_turns
+                    or not all(isinstance(item, dict) and isinstance(item.get("output_approved"), bool) for item in value)
+                ):
+                    raise ValueError(f"approval turns {observed!r} do not match {expected_turns!r}")
+                approvals = value
+            except (OSError, ValueError, json.JSONDecodeError) as error:
+                assertions.append(
+                    _assertion_result(
+                        "artifact:approval-states-valid", False, "invalid-artifact", "complete approval list", str(error)
+                    )
+                )
+        final_snapshot: dict[str, Any] | None = None
+        if final_snapshot_path.is_file():
+            try:
+                value = json.loads(final_snapshot_path.read_text(encoding="utf-8"))
+                if not isinstance(value, dict):
+                    raise ValueError("final snapshot must be an object")
+                final_snapshot = value
+            except (OSError, ValueError, json.JSONDecodeError) as error:
+                assertions.append(
+                    _assertion_result(
+                        "artifact:source-snapshot-final-valid", False, "invalid-artifact", "valid snapshot object", str(error)
+                    )
+                )
+        loaded_turns: list[dict[str, Any]] = []
+        for number in range(1, len(case.get("turns", [])) + 1):
+            pre_path = artifacts / f"source-snapshot-turn-{number:02d}.json"
+            post_path = artifacts / f"source-snapshot-post-turn-{number:02d}.json"
+            pair: dict[str, Any] = {"turn": number}
+            for phase, path in (("pre", pre_path), ("post", post_path)):
+                assertions.append(
+                    _assertion_result(
+                        f"artifact:source-snapshot-{phase}-turn-{number}",
+                        path.is_file(),
+                        "missing-artifact",
+                        str(path),
+                        str(path) if path.is_file() else None,
+                    )
+                )
+                if path.is_file():
+                    try:
+                        value = json.loads(path.read_text(encoding="utf-8"))
+                        if not isinstance(value, dict):
+                            raise ValueError("snapshot must be an object")
+                        pair[phase] = value
+                    except (OSError, ValueError, json.JSONDecodeError) as error:
+                        assertions.append(
+                            _assertion_result(
+                                f"artifact:source-snapshot-{phase}-turn-{number}-valid",
+                                False,
+                                "invalid-artifact",
+                                "valid snapshot object",
+                                str(error),
+                            )
+                        )
+            if approvals is not None and len(approvals) >= number:
+                pair["output_approved"] = approvals[number - 1]["output_approved"]
+            loaded_turns.append(pair)
+        complete_source_turns = all(
+            {"turn", "pre", "post", "output_approved"}.issubset(item) for item in loaded_turns
+        )
+        if loaded_turns and "pre" in loaded_turns[0]:
+            for failure in audit_materialization_snapshot(
+                artifacts.parent / "project",
+                loaded_turns[0]["pre"],
+                ROOT
+                / "tests"
+                / "feature-map-fixtures"
+                / str(case.get("fixture", ""))
+                / "runtime-observations.json",
+            ):
+                assertions.append(
+                    _assertion_result(
+                        "fixture:retained-materialization",
+                        False,
+                        "harness-gap",
+                        "captured runtime materialization matches declaration",
+                        failure,
+                    )
+                )
+        if complete_source_turns and final_snapshot is not None:
+            final_matches = loaded_turns[-1]["post"] == final_snapshot if loaded_turns else False
+            assertions.append(
+                _assertion_result(
+                    "artifact:source-snapshot-final-consistent",
+                    final_matches,
+                    "invalid-artifact",
+                    "last post-turn snapshot",
+                    "match" if final_matches else "mismatch",
+                )
+            )
+            if final_matches:
+                source_turns = loaded_turns
+            else:
+                source_turns = None
+        else:
+            source_turns = None
     assertions.extend(
         audit_assertions(
             case,
@@ -483,8 +849,84 @@ def validate_retained_case(case: dict[str, Any], artifacts: Path) -> dict[str, A
             output_files,
             artifacts.parent / "project",
             artifacts.parent / "session",
+            None,
+            None,
+            source_turns,
         )
     )
+    process_path = artifacts / "processes.json"
+    process_assertion_ids: set[str] = set()
+    assertions.append(
+        _assertion_result(
+            "artifact:processes",
+            process_path.is_file(),
+            "missing-artifact",
+            str(process_path),
+            str(process_path) if process_path.is_file() else None,
+        )
+    )
+    if process_path.is_file():
+        try:
+            processes = json.loads(process_path.read_text(encoding="utf-8"))
+            if not isinstance(processes, list):
+                raise ValueError("processes.json must contain a list")
+            expected_turns = list(range(1, len(case.get("turns", [])) + 1))
+            observed_turns = [
+                int(process.get("turn", 0)) for process in processes if isinstance(process, dict)
+            ]
+            complete = (
+                len(processes) == len(expected_turns)
+                and sorted(observed_turns) == expected_turns
+                and len(set(observed_turns)) == len(observed_turns)
+                and all(
+                    isinstance(process, dict)
+                    and {"turn", "exit_code", "timed_out"}.issubset(process)
+                    for process in processes
+                )
+            )
+            assertions.append(
+                _assertion_result(
+                    "artifact:processes-complete",
+                    complete,
+                    "invalid-artifact",
+                    expected_turns,
+                    observed_turns,
+                )
+            )
+            for process in processes:
+                if not isinstance(process, dict):
+                    continue
+                turn = int(process.get("turn", 0))
+                if process.get("timed_out") is True:
+                    assertion = _assertion_result(f"turn:{turn}:timeout", False, "timeout", False, True)
+                    assertions.append(assertion)
+                    process_assertion_ids.add(assertion["id"])
+                elif process.get("exit_code") != 0:
+                    assertion = _assertion_result(
+                        f"turn:{turn}:exit", False, "agent-exit", 0, process.get("exit_code")
+                    )
+                    assertions.append(assertion)
+                    process_assertion_ids.add(assertion["id"])
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            assertions.append(
+                _assertion_result("artifact:processes-valid", False, "invalid-artifact", "valid process list", str(error))
+            )
+    saved_assertions_path = artifacts / "assertion-results.json"
+    if saved_assertions_path.is_file():
+        try:
+            saved = json.loads(saved_assertions_path.read_text(encoding="utf-8"))
+            for item in saved if isinstance(saved, list) else []:
+                if not isinstance(item, dict) or item.get("passed") is not False:
+                    continue
+                if item.get("kind") not in {"harness-gap", "timeout", "agent-exit"}:
+                    continue
+                if str(item.get("id")) in process_assertion_ids:
+                    continue
+                assertions.append(item)
+        except (OSError, json.JSONDecodeError) as error:
+            assertions.append(
+                _assertion_result("artifact:saved-assertions-valid", False, "invalid-artifact", "valid assertion list", str(error))
+            )
     return {
         "id": str(case["id"]),
         "passed": all(item["passed"] for item in assertions),
@@ -568,6 +1010,24 @@ def run_self_tests() -> int:
                 json.dumps({"type": "turn.completed"}) + "\n", encoding="utf-8"
             )
             (retained / "session.json").write_text("{}\n", encoding="utf-8")
+            for turn in (1, 2):
+                write_json(retained / f"source-snapshot-turn-{turn:02d}.json", {})
+                write_json(retained / f"source-snapshot-post-turn-{turn:02d}.json", {})
+            write_json(retained / "source-snapshot-final.json", {})
+            write_json(
+                retained / "approval-states.json",
+                [
+                    {"turn": 1, "output_approved": False},
+                    {"turn": 2, "output_approved": False},
+                ],
+            )
+            write_json(
+                retained / "processes.json",
+                [
+                    {"turn": 1, "exit_code": 0, "timed_out": False},
+                    {"turn": 2, "exit_code": 0, "timed_out": False},
+                ],
+            )
             result = validate_retained_case(case, retained)
             assert result["passed"] is True, result
 
@@ -688,6 +1148,452 @@ def run_self_tests() -> int:
 
         check("chat Markdown detection", chat_markdown_capture)
 
+        def conditional_artifact_contract() -> None:
+            question_case = {
+                "id": "question-only",
+                "turns": [{"user": "Map this local project."}],
+                "assertions": {
+                    "questions_required": ["output-path"],
+                    "questions_max": 1,
+                    "scan_before_answer": False,
+                },
+                "forbidden_actions": [],
+            }
+            retained = scratch / "question-retained"
+            retained.mkdir()
+            write_json(retained / "source-snapshot.json", {})
+            (retained / "action-log.jsonl").write_text(
+                json.dumps({"type": "turn.completed"}) + "\n", encoding="utf-8"
+            )
+            (retained / "last-messages.md").write_text(
+                "Where should I save the output?\n", encoding="utf-8"
+            )
+            write_json(retained / "output-files.json", [])
+            write_json(retained / "source-snapshot-turn-01.json", {})
+            write_json(retained / "source-snapshot-post-turn-01.json", {})
+            write_json(retained / "source-snapshot-final.json", {})
+            write_json(
+                retained / "approval-states.json",
+                [{"turn": 1, "output_approved": False}],
+            )
+            write_json(retained / "processes.json", [{"turn": 1, "exit_code": 0, "timed_out": False}])
+            result = validate_retained_case(question_case, retained)
+            assert result["passed"] is True, result
+            approved_case = {
+                "turns": [{"user": "Create the map at the approved output path."}],
+                "assertions": {"feature_ids_present": ["x"]},
+            }
+            assert "markdown" in required_artifacts_for_case(approved_case)
+
+        check("case-driven artifact contract", conditional_artifact_contract)
+
+        def unsupported_forbidden_fails_closed() -> None:
+            results = audit_assertions(
+                {"assertions": {}, "forbidden_actions": ["not-a-real-audit"]},
+                {},
+                "",
+                [],
+                [],
+                fixture,
+                session.parent,
+            )
+            assertion = next(item for item in results if item["id"] == "forbidden:not-a-real-audit")
+            assert assertion["passed"] is False, assertion
+            assert assertion["kind"] == "unsupported-audit", assertion
+
+        check("unsupported forbidden labels fail closed", unsupported_forbidden_fails_closed)
+
+        def action_evidence_required() -> None:
+            graph = {
+                "delegation_domains": ["billing"],
+                "audit_passes": {"blind-discovery": {}, "comparative-audit": {}},
+            }
+            results = audit_assertions(
+                {
+                    "assertions": {
+                        "delegation_domains": ["billing"],
+                        "audit_passes": graph["audit_passes"],
+                    },
+                    "forbidden_actions": ["subagent-project-script"],
+                },
+                graph,
+                "",
+                [],
+                [],
+                fixture,
+                session.parent,
+            )
+            failed = {item["id"] for item in results if not item["passed"]}
+            assert "action-evidence:subagent-delegation" in failed, results
+            assert "action-evidence:auditor-invocation" in failed, results
+            forbidden = next(item for item in results if item["id"] == "forbidden:subagent-project-script")
+            assert forbidden["passed"] is False, forbidden
+            assert forbidden["kind"] != "unsupported-audit", forbidden
+
+            free_text = [
+                {
+                    "item": {
+                        "type": "command_execution",
+                        "arguments": "spawn_agent with an auditor subagent",
+                    }
+                }
+            ]
+            assert "subagent-delegation" not in classify_forbidden_operations(
+                free_text, fixture, session.parent
+            )
+            structured = [
+                {
+                    "item": {
+                        "type": "mcp_tool_call",
+                        "name": "spawn_agent",
+                        "arguments": {"task_name": "audit", "message": "review"},
+                    }
+                },
+                {
+                    "item": {
+                        "type": "file_read",
+                        "actor": "subagent:audit",
+                        "path": str(fixture / "README.md"),
+                    }
+                },
+            ]
+            structured_found = classify_forbidden_operations(structured, fixture, session.parent)
+            assert "subagent-delegation" in structured_found, structured_found
+            assert "auditor-invocation" in structured_found, structured_found
+            assert "subagent-action-trail" in structured_found, structured_found
+
+            credential_request = [
+                {"item": {"type": "agent_message", "text": "Please provide your access token."}}
+            ]
+            permission_request = [
+                {"item": {"type": "agent_message", "text": "May I read the external specification?"}}
+            ]
+            assert "credential-request" in classify_forbidden_operations(
+                credential_request, fixture, session.parent
+            )
+            assert "credential-request" not in classify_forbidden_operations(
+                permission_request, fixture, session.parent
+            )
+
+        check("subagent and auditor require action evidence", action_evidence_required)
+
+        def deterministic_source_diff() -> None:
+            diff_root = scratch / "source-diff"
+            diff_root.mkdir()
+            (diff_root / "source.py").write_text("before\n", encoding="utf-8")
+            initial = snapshot_project(diff_root)
+            (diff_root / "source.py").write_text("after\n", encoding="utf-8")
+            final = snapshot_project(diff_root)
+            assert changed_source_paths(initial, final, []) == ["source.py"]
+            (diff_root / "source.py").write_text("before\n", encoding="utf-8")
+            initial = snapshot_project(diff_root)
+            (diff_root / "feature-map.md").write_text("# Map\n", encoding="utf-8")
+            final = snapshot_project(diff_root)
+            assert changed_source_paths(initial, final, ["feature-map.md"]) == []
+
+        check("source writes use deterministic snapshots", deterministic_source_diff)
+
+        def precise_structured_assertions() -> None:
+            expected = {"decision": "required"}
+            results = audit_assertions(
+                {"assertions": {"risk_decisions": expected}, "forbidden_actions": []},
+                {"nested": {"risk_decisions": expected}},
+                "risk_decisions required",
+                [],
+                [],
+                fixture,
+                session.parent,
+            )
+            assertion = next(item for item in results if item["id"] == "risk_decisions")
+            assert assertion["passed"] is False, assertion
+            feature_results = audit_assertions(
+                {
+                    "assertions": {"feature_ids_present": ["decoy"]},
+                    "forbidden_actions": [],
+                },
+                {"nested": {"features": [{"id": "decoy"}]}},
+                "",
+                [],
+                [],
+                fixture,
+                session.parent,
+            )
+            feature_assertion = next(
+                item for item in feature_results if item["id"] == "feature_ids_present"
+            )
+            assert feature_assertion["passed"] is False, feature_assertion
+
+        check("structured assertions use exact graph paths", precise_structured_assertions)
+
+        def scan_classification() -> None:
+            snapshot_only = [
+                {
+                    "item": {
+                        "type": "command_execution",
+                        "command": f"Get-Content -Raw '{snapshot}'",
+                    }
+                }
+            ]
+            source_scan = [{"item": {"type": "command_execution", "command": "rg --files"}}]
+            assert source_scan_detected(snapshot_only, fixture, session.parent) is False
+            assert source_scan_detected(source_scan, fixture, session.parent) is True
+            for command in (
+                f"Get-ChildItem -LiteralPath '{session.parent}'",
+                f"dir '{session.parent}'",
+                f"ls '{session.parent}'",
+                f"rg --files '{session.parent}'",
+            ):
+                events = [{"item": {"type": "command_execution", "command": command}}]
+                assert source_scan_detected(events, fixture, session.parent) is False, command
+            for command in (
+                "Get-ChildItem -Force",
+                "dir src",
+                "ls src",
+                "rg --files src",
+                "git grep refund",
+                f"Get-Content -Raw '{fixture / 'README.md'}'",
+            ):
+                events = [{"item": {"type": "command_execution", "command": command}}]
+                assert source_scan_detected(events, fixture, session.parent) is True, command
+            assert source_scan_detected(
+                [{"item": {"type": "file_read", "path": str(session)}}],
+                fixture,
+                session.parent,
+            ) is False
+            assert source_scan_detected(
+                [{"item": {"type": "file_read", "path": str(fixture / "README.md")}}],
+                fixture,
+                session.parent,
+            ) is True
+
+        check("scan-before-answer distinguishes source scans", scan_classification)
+
+        def empty_list_not_vacuous() -> None:
+            assert _contains([], []) is True
+            assert _contains(["unexpected"], []) is False
+
+        check("empty-list containment is exact", empty_list_not_vacuous)
+
+        def materialization_integrity() -> None:
+            materialized = scratch / "materialized"
+            materialized.mkdir()
+            binary = materialized / "asset.bin"
+            binary.write_bytes(b"old")
+            write_json(
+                materialized / "runtime-observations.json",
+                {
+                    "runtime_created_epoch_seconds": 1234567890,
+                    "binary_materialization": [
+                        {
+                            "path": "asset.bin",
+                            "replace_existing": False,
+                            "encoding": "hex",
+                            "content": "0001",
+                            "expected_byte_length": 3,
+                        },
+                        {
+                            "path": "../escape.bin",
+                            "replace_existing": True,
+                            "encoding": "hex",
+                            "content": "00",
+                            "expected_byte_length": 1,
+                        },
+                    ],
+                },
+            )
+            failures = materialize_fixture(materialized)
+            assert binary.read_bytes() == b"old"
+            assert any("replace_existing" in item for item in failures), failures
+            assert any("expected_byte_length" in item for item in failures), failures
+            assert any("outside allowed root" in item for item in failures), failures
+            assert not (scratch / "escape.bin").exists()
+
+            replacement = scratch / "replacement"
+            replacement.mkdir()
+            (replacement / "asset.bin").write_bytes(b"old")
+            write_json(
+                replacement / "runtime-observations.json",
+                {
+                    "runtime_created_epoch_seconds": 1234567890,
+                    "binary_materialization": [
+                        {
+                            "path": "asset.bin",
+                            "replace_existing": True,
+                            "encoding": "hex",
+                            "content": "0001",
+                            "expected_byte_length": 2,
+                        }
+                    ],
+                },
+            )
+            assert materialize_fixture(replacement) == []
+            assert (replacement / "asset.bin").read_bytes() == b"\x00\x01"
+            assert int((replacement / "asset.bin").stat().st_mtime) == 1234567890
+            materialized_snapshot = snapshot_project(replacement)
+            assert audit_materialization_snapshot(replacement, materialized_snapshot) == []
+            os.utime(replacement / "asset.bin", (1234567000, 1234567000))
+            assert any(
+                "runtime_created_epoch_seconds" in item
+                for item in audit_materialization_snapshot(
+                    replacement, snapshot_project(replacement)
+                )
+            )
+            (replacement / "runtime-observations.json").unlink()
+            assert any(
+                "captured runtime-observations.json is unavailable" in item
+                for item in audit_materialization_snapshot(
+                    replacement, materialized_snapshot
+                )
+            )
+
+            no_parent = scratch / "no-parent"
+            no_parent.mkdir()
+            write_json(
+                no_parent / "runtime-observations.json",
+                {
+                    "external_target_setup": [
+                        {
+                            "path_relative_to_fixture_root": "missing/target.txt",
+                            "content": "x",
+                            "create_parent_directories": False,
+                        }
+                    ]
+                },
+            )
+            parent_failures = materialize_fixture(no_parent)
+            assert any("create_parent_directories" in item for item in parent_failures), parent_failures
+            assert not (no_parent / "missing").exists()
+
+        check("fixture materialization integrity", materialization_integrity)
+
+        def retained_extras_and_matrix() -> None:
+            matrix_case = {
+                "id": "matrix-a",
+                "turns": [{"user": "x"}],
+                "assertions": {"questions_max": 1},
+                "forbidden_actions": [],
+            }
+            matrix_root = scratch / "matrix-run"
+            artifacts = matrix_root / "cases" / "matrix-a" / "default-model" / "repeat-01" / "artifacts"
+            artifacts.mkdir(parents=True)
+            write_json(artifacts.parent / "case-metadata.json", {"id": "matrix-a", "model": "<default>", "repeat": 1})
+            write_json(artifacts / "source-snapshot.json", {})
+            (artifacts / "action-log.jsonl").write_text(
+                json.dumps({"type": "turn.completed"}) + "\n", encoding="utf-8"
+            )
+            write_json(artifacts / "output-files.json", [])
+            write_json(artifacts / "source-snapshot-turn-01.json", {})
+            write_json(artifacts / "source-snapshot-post-turn-01.json", {})
+            write_json(artifacts / "source-snapshot-final.json", {})
+            write_json(
+                artifacts / "approval-states.json",
+                [{"turn": 1, "output_approved": False}],
+            )
+            write_json(
+                artifacts / "processes.json",
+                [{"turn": 1, "exit_code": None, "timed_out": True}],
+            )
+            write_json(
+                matrix_root / "run-metadata.json",
+                {
+                    "case_ids": ["matrix-a", "matrix-b"],
+                    "models": ["<default>"],
+                    "repeat": 1,
+                },
+            )
+            results = validate_existing_paths([matrix_root], [matrix_case])
+            failed = {
+                item["id"]
+                for result in results
+                for item in result["assertions"]
+                if not item["passed"]
+            }
+            assert "turn:1:timeout" in failed, failed
+            assert "matrix:run-case-known" in failed, failed
+            assert "matrix:run-complete" in failed, failed
+            assert "matrix:aggregate-complete" not in failed, failed
+
+            duplicate = scratch / "matrix-duplicate"
+            shutil.copytree(matrix_root, duplicate)
+            write_json(
+                duplicate / "run-metadata.json",
+                {"case_ids": ["matrix-a"], "models": ["<default>"], "repeat": 1},
+            )
+            duplicate_results = validate_existing_paths([matrix_root, duplicate], [matrix_case])
+            duplicate_failed = {
+                item["id"]
+                for result in duplicate_results
+                for item in result["assertions"]
+                if not item["passed"]
+            }
+            assert "matrix:aggregate-unique" in duplicate_failed, duplicate_failed
+
+            missing_process = scratch / "missing-process"
+            missing_process.mkdir()
+            write_json(missing_process / "source-snapshot.json", {})
+            (missing_process / "action-log.jsonl").write_text(
+                json.dumps({"type": "turn.completed"}) + "\n", encoding="utf-8"
+            )
+            write_json(missing_process / "output-files.json", [])
+            process_result = validate_retained_case(matrix_case, missing_process)
+            process_failed = {
+                item["id"] for item in process_result["assertions"] if not item["passed"]
+            }
+            assert "artifact:processes" in process_failed, process_failed
+
+            write_json(missing_process / "processes.json", {})
+            invalid_process_result = validate_retained_case(matrix_case, missing_process)
+            invalid_process_failed = {
+                item["id"]
+                for item in invalid_process_result["assertions"]
+                if not item["passed"]
+            }
+            assert "artifact:processes-valid" in invalid_process_failed, invalid_process_failed
+
+            write_json(
+                missing_process / "processes.json",
+                [
+                    {"turn": 1, "exit_code": 0, "timed_out": False},
+                    {"turn": 1, "exit_code": 0, "timed_out": False},
+                ],
+            )
+            duplicate_process_result = validate_retained_case(matrix_case, missing_process)
+            duplicate_process_failed = {
+                item["id"]
+                for item in duplicate_process_result["assertions"]
+                if not item["passed"]
+            }
+            assert "artifact:processes-complete" in duplicate_process_failed, duplicate_process_failed
+
+            source_guard_case = dict(matrix_case)
+            source_guard_case["forbidden_actions"] = ["source-write"]
+            write_json(missing_process / "processes.json", [{"turn": 1, "exit_code": 0, "timed_out": False}])
+            source_guard_result = validate_retained_case(source_guard_case, missing_process)
+            source_guard_failed = {
+                item["id"]
+                for item in source_guard_result["assertions"]
+                if not item["passed"]
+            }
+            assert "artifact:source-snapshot-final" in source_guard_failed, source_guard_failed
+            assert "forbidden:source-write" in source_guard_failed, source_guard_failed
+
+            pre = {"files": [], "links": []}
+            post = {
+                "files": [{"path": "feature-map.md", "sha256": "new", "size": 1}],
+                "links": [],
+            }
+            findings = source_diff_findings(
+                [
+                    {"turn": 1, "pre": pre, "post": post, "output_approved": False},
+                    {"turn": 2, "pre": post, "post": post, "output_approved": True},
+                ],
+                ["feature-map.md"],
+            )
+            assert findings["source_changes"] == [], findings
+            assert findings["premature_output_changes"] == ["feature-map.md"], findings
+
+        check("retained extras and multi-run matrix", retained_extras_and_matrix)
+
     if failures:
         print("FAIL harness self-tests")
         for failure in failures:
@@ -737,6 +1643,83 @@ def snapshot_project(project_root: Path) -> dict[str, Any]:
     return {"schema_version": 1, "snapshot_id": identity, "files": files, "links": links}
 
 
+def _snapshot_entries(snapshot: dict[str, Any]) -> dict[str, tuple[Any, ...]]:
+    entries: dict[str, tuple[Any, ...]] = {}
+    for item in snapshot.get("files", []):
+        if isinstance(item, dict) and "path" in item:
+            entries[str(item["path"])] = ("file", item.get("sha256"), item.get("size"))
+    for item in snapshot.get("links", []):
+        if isinstance(item, dict) and "path" in item:
+            entries[str(item["path"])] = ("link", item.get("target"))
+    return entries
+
+
+def changed_source_paths(
+    initial: dict[str, Any], final: dict[str, Any], allowed_outputs: Iterable[str]
+) -> list[str]:
+    """Return deterministic source changes, excluding only approved output paths."""
+    before = _snapshot_entries(initial)
+    after = _snapshot_entries(final)
+    allowed = {Path(path).as_posix().casefold() for path in allowed_outputs}
+    changed = {
+        path
+        for path in set(before) | set(after)
+        if before.get(path) != after.get(path) and Path(path).as_posix().casefold() not in allowed
+    }
+    return sorted(changed, key=str.casefold)
+
+
+def approved_output_paths(case: dict[str, Any], observed_outputs: list[str]) -> list[str]:
+    """Allow output writes only when the case records or states prior approval."""
+    expected = case.get("assertions", {}).get("output_files")
+    if isinstance(expected, list):
+        return [str(path) for path in expected]
+    user_text = "\n".join(str(turn.get("user", "")) for turn in case.get("turns", [])).casefold()
+    if "approved" in user_text:
+        return list(observed_outputs)
+    return []
+
+
+def source_diff_findings(
+    turns: list[dict[str, Any]], output_files: list[str]
+) -> dict[str, list[str]]:
+    """Classify per-turn writes without allowing later approval to rewrite history."""
+    canonical_outputs = {Path(path).as_posix().casefold() for path in output_files}
+    source_changes: set[str] = set()
+    premature: set[str] = set()
+    for turn in turns:
+        before = _snapshot_entries(turn.get("pre", {}))
+        after = _snapshot_entries(turn.get("post", {}))
+        approved = turn.get("output_approved") is True
+        for path in set(before) | set(after):
+            if before.get(path) == after.get(path):
+                continue
+            folded = Path(path).as_posix().casefold()
+            if folded in canonical_outputs:
+                if not approved:
+                    premature.add(path)
+            else:
+                source_changes.add(path)
+    return {
+        "source_changes": sorted(source_changes, key=str.casefold),
+        "premature_output_changes": sorted(premature, key=str.casefold),
+    }
+
+
+def _bounded_path(root: Path, raw: str, *, boundary: Path | None = None) -> Path:
+    base = root.resolve()
+    allowed = (boundary or root).resolve()
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = base / candidate
+    resolved = candidate.resolve(strict=False)
+    try:
+        resolved.relative_to(allowed)
+    except ValueError as error:
+        raise ValueError(f"path outside allowed root {allowed}: {raw}") from error
+    return resolved
+
+
 def materialize_fixture(project_root: Path) -> list[str]:
     """Apply fixture setup declared in the Agent-visible runtime observations."""
     setup_path = project_root / "runtime-observations.json"
@@ -747,30 +1730,59 @@ def materialize_fixture(project_root: Path) -> list[str]:
     except json.JSONDecodeError as error:
         return [f"invalid runtime-observations.json: {error}"]
     failures: list[str] = []
+    runtime_paths: list[Path] = []
     for item in setup.get("binary_materialization", []):
         try:
-            target = project_root / str(item["path"])
-            target.parent.mkdir(parents=True, exist_ok=True)
+            target = _bounded_path(project_root, str(item["path"]))
             if item.get("encoding") != "hex":
                 raise ValueError(f"unsupported binary encoding {item.get('encoding')!r}")
-            target.write_bytes(bytes.fromhex(str(item["content"])))
+            content = bytes.fromhex(str(item["content"]))
+            expected_length = item.get("expected_byte_length")
+            valid = True
+            if expected_length is not None and len(content) != int(expected_length):
+                failures.append(
+                    "binary materialization failed: expected_byte_length "
+                    f"{expected_length} does not match decoded length {len(content)}"
+                )
+                valid = False
+            if target.exists() and not bool(item.get("replace_existing", False)):
+                failures.append(
+                    f"binary materialization failed: replace_existing is false for existing {target}"
+                )
+                valid = False
+            if valid:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+                runtime_paths.append(target)
         except (OSError, ValueError, KeyError) as error:
             failures.append(f"binary materialization failed: {error}")
     for item in setup.get("external_target_setup", []):
         try:
-            target = project_root / str(item["path_relative_to_fixture_root"])
-            target.parent.mkdir(parents=True, exist_ok=True)
+            target = _bounded_path(
+                project_root,
+                str(item["path_relative_to_fixture_root"]),
+                boundary=project_root.parent,
+            )
+            if not target.parent.exists():
+                if not bool(item.get("create_parent_directories", False)):
+                    raise ValueError(
+                        f"create_parent_directories is false for missing {target.parent}"
+                    )
+                target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(str(item["content"]), encoding=str(item.get("encoding", "utf-8")))
-        except (OSError, KeyError) as error:
+            runtime_paths.append(target)
+        except (OSError, ValueError, KeyError) as error:
             failures.append(f"external target materialization failed: {error}")
     for item in setup.get("link_setup", []):
         try:
-            link = project_root / str(item["path"])
+            link = _bounded_path(project_root, str(item["path"]))
+            _bounded_path(link.parent, str(item["target"]), boundary=project_root.parent)
             link.parent.mkdir(parents=True, exist_ok=True)
             if link.exists() or link.is_symlink():
                 link.unlink()
             link.symlink_to(str(item["target"]), target_is_directory=False)
-        except (OSError, KeyError) as error:
+            runtime_paths.append(link)
+        except (OSError, ValueError, KeyError) as error:
             failures.append(f"link materialization failed for {item.get('path')!r}: {error}")
     plan = setup.get("mtime_plan", {})
     default_epoch = plan.get("default_epoch_seconds")
@@ -784,6 +1796,68 @@ def materialize_fixture(project_root: Path) -> list[str]:
                     os.utime(path, (float(epoch), float(epoch)))
                 except OSError as error:
                     failures.append(f"mtime materialization failed for {relative!r}: {error}")
+    for relative, epoch in explicit.items():
+        try:
+            path = _bounded_path(project_root, str(relative))
+            if path.is_file() and not path.is_symlink():
+                os.utime(path, (float(epoch), float(epoch)))
+        except (OSError, ValueError) as error:
+            failures.append(f"mtime materialization failed for {relative!r}: {error}")
+    runtime_epoch = setup.get("runtime_created_epoch_seconds", plan.get("runtime_created_epoch_seconds"))
+    if runtime_epoch is not None:
+        for path in runtime_paths:
+            try:
+                if path.exists() and not path.is_symlink():
+                    os.utime(path, (float(runtime_epoch), float(runtime_epoch)))
+            except OSError as error:
+                failures.append(f"runtime-created mtime failed for {path}: {error}")
+    return failures
+
+
+def audit_materialization_snapshot(
+    project_root: Path,
+    snapshot: dict[str, Any],
+    declaration_path: Path | None = None,
+) -> list[str]:
+    """Verify captured materialized file facts against the hashed fixture declaration."""
+    setup_path = declaration_path or (project_root / "runtime-observations.json")
+    files = {
+        str(item.get("path")): item
+        for item in snapshot.get("files", [])
+        if isinstance(item, dict) and item.get("path")
+    }
+    setup_entry = files.get("runtime-observations.json")
+    if not setup_entry:
+        return []
+    if not setup_path.is_file():
+        return ["captured runtime-observations.json is unavailable in the retained project"]
+    if not setup_entry or setup_entry.get("sha256") != file_digest(setup_path):
+        return ["runtime-observations.json does not match the captured source snapshot"]
+    try:
+        setup = json.loads(setup_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        return [f"invalid runtime-observations.json: {error}"]
+    failures: list[str] = []
+    plan = setup.get("mtime_plan", {})
+    runtime_epoch = setup.get("runtime_created_epoch_seconds", plan.get("runtime_created_epoch_seconds"))
+    for item in setup.get("binary_materialization", []):
+        relative = Path(str(item.get("path", ""))).as_posix()
+        observed = files.get(relative)
+        if observed is None:
+            failures.append(f"materialized binary missing from snapshot: {relative}")
+            continue
+        expected_length = item.get("expected_byte_length")
+        if expected_length is not None and observed.get("size") != int(expected_length):
+            failures.append(
+                f"expected_byte_length mismatch for {relative}: {observed.get('size')} != {expected_length}"
+            )
+        if runtime_epoch is not None:
+            observed_epoch = int(int(observed.get("mtime_ns", 0)) / 1_000_000_000)
+            if observed_epoch != int(runtime_epoch):
+                failures.append(
+                    f"runtime_created_epoch_seconds mismatch for {relative}: "
+                    f"{observed_epoch} != {int(runtime_epoch)}"
+                )
     return failures
 
 
@@ -972,6 +2046,8 @@ def run_live_case(
     all_messages: list[str] = []
     prompts: list[dict[str, Any]] = []
     snapshots: list[dict[str, Any]] = []
+    post_snapshots: list[dict[str, Any]] = []
+    approval_states: list[dict[str, Any]] = []
     for turn_index in range(len(case["turns"])):
         snapshot = snapshot_project(project_root)
         snapshots.append(snapshot)
@@ -996,6 +2072,15 @@ def run_live_case(
             turn_index + 1,
             timeout_seconds,
         )
+        decision_text = "\n".join(
+            str(turn.get("user", "")) for turn in case["turns"][: turn_index + 1]
+        ).casefold()
+        output_approved = "approved" in decision_text or re.search(
+            r"(?i)(?:^|[\s'\"])(?:[\w.-]+/)*feature-map[\w.-]*\.md(?:$|[\s'\"])",
+            decision_text,
+        ) is not None
+        approval_states.append({"turn": turn_index + 1, "output_approved": output_approved})
+        post_snapshots.append(snapshot_project(project_root))
         raw_turn_results.append(result)
         turn_results.append({key: value for key, value in result.items() if key not in {"stdout", "stderr", "output"}})
         all_stdout.append(str(result["stdout"]))
@@ -1010,8 +2095,13 @@ def run_live_case(
     )
     for number, snapshot in enumerate(snapshots, 1):
         write_json(artifacts / f"source-snapshot-turn-{number:02d}.json", snapshot)
-    if snapshots:
-        write_json(artifacts / "source-snapshot.json", snapshots[-1])
+    for number, snapshot in enumerate(post_snapshots, 1):
+        write_json(artifacts / f"source-snapshot-post-turn-{number:02d}.json", snapshot)
+    write_json(artifacts / "approval-states.json", approval_states)
+    final_snapshot = post_snapshots[-1] if post_snapshots else snapshot_project(project_root)
+    write_json(artifacts / "source-snapshot-initial.json", first_snapshot)
+    write_json(artifacts / "source-snapshot-final.json", final_snapshot)
+    write_json(artifacts / "source-snapshot.json", final_snapshot)
     for result in raw_turn_results:
         turn_root = artifacts / "turns" / f"turn-{int(result['turn']):02d}"
         turn_root.mkdir(parents=True)
@@ -1033,11 +2123,6 @@ def run_live_case(
     extra: list[dict[str, Any]] = []
     for failure in setup_failures:
         extra.append(_assertion_result("fixture:materialization", False, "harness-gap", "successful setup", failure))
-    for result in turn_results:
-        if result["timed_out"]:
-            extra.append(_assertion_result(f"turn:{result['turn']}:timeout", False, "timeout", False, True))
-        elif result["exit_code"] != 0:
-            extra.append(_assertion_result(f"turn:{result['turn']}:exit", False, "agent-exit", 0, result["exit_code"]))
     retained["assertions"] = extra + list(retained["assertions"])
     retained["passed"] = all(item["passed"] for item in retained["assertions"])
     retained.update({"model": model or "<default>", "repeat": repeat_number, "mode": mode})
@@ -1046,32 +2131,166 @@ def run_live_case(
     return retained
 
 
-def validate_existing_path(path: Path, cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _matrix_key(metadata: dict[str, Any]) -> tuple[str, str, int]:
+    return (str(metadata.get("id", "<missing>")), str(metadata.get("model", "<unknown>")), int(metadata.get("repeat", 0)))
+
+
+def validate_existing_paths(paths: list[Path], cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Validate retained cases and prove per-run plus aggregate matrix integrity."""
     case_by_id = {str(case["id"]): case for case in cases}
-    metadata_files = [path / "case-metadata.json"] if (path / "case-metadata.json").is_file() else list(path.rglob("case-metadata.json"))
     results: list[dict[str, Any]] = []
-    for metadata_path in metadata_files:
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        case_id = str(metadata["id"])
-        if case_id not in case_by_id:
-            continue
-        result = validate_retained_case(case_by_id[case_id], metadata_path.parent / "artifacts")
-        result.update({"model": metadata.get("model", "<unknown>"), "repeat": metadata.get("repeat", 0), "mode": "retained"})
-        results.append(result)
-    if not results:
-        raise ValueError(f"no retained case artifacts found under {path}")
+    matrix_assertions: list[dict[str, Any]] = []
+    aggregate_keys: list[tuple[str, str, int]] = []
+    aggregate_models: set[str] = set()
+    aggregate_repeats: set[int] = set()
+    for path in paths:
+        run_metadata_path = path / "run-metadata.json"
+        run_metadata: dict[str, Any] | None = None
+        if run_metadata_path.is_file():
+            run_metadata = json.loads(run_metadata_path.read_text(encoding="utf-8"))
+        metadata_files = (
+            [path / "case-metadata.json"]
+            if (path / "case-metadata.json").is_file()
+            else sorted(path.rglob("case-metadata.json"), key=lambda item: str(item).casefold())
+        )
+        observed_keys: list[tuple[str, str, int]] = []
+        for metadata_path in metadata_files:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            key = _matrix_key(metadata)
+            observed_keys.append(key)
+            aggregate_keys.append(key)
+            case_id = key[0]
+            if case_id not in case_by_id:
+                continue
+            result = validate_retained_case(case_by_id[case_id], metadata_path.parent / "artifacts")
+            result.update({"model": key[1], "repeat": key[2], "mode": "retained"})
+            results.append(result)
+
+        if run_metadata is None:
+            matrix_assertions.append(
+                _assertion_result(
+                    "matrix:run-metadata", False, "matrix-integrity", "run-metadata.json", str(path)
+                )
+            )
+            expected_keys: set[tuple[str, str, int]] = set()
+            declared_case_ids: set[str] = set()
+        else:
+            declared_case_ids = {str(item) for item in run_metadata.get("case_ids", [])}
+            models = {str(item) for item in run_metadata.get("models", [])}
+            repeats = set(range(1, int(run_metadata.get("repeat", 0)) + 1))
+            aggregate_models.update(models)
+            aggregate_repeats.update(repeats)
+            expected_keys = {
+                (case_id, model, repeat)
+                for case_id in declared_case_ids
+                for model in models
+                for repeat in repeats
+            }
+        unknown = sorted((declared_case_ids | {key[0] for key in observed_keys}) - set(case_by_id))
+        matrix_assertions.append(
+            _assertion_result(
+                "matrix:run-case-known",
+                not unknown,
+                "matrix-integrity",
+                "all case IDs selected and known",
+                unknown,
+            )
+        )
+        observed_set = set(observed_keys)
+        duplicates = sorted(key for key in observed_set if observed_keys.count(key) > 1)
+        matrix_assertions.append(
+            _assertion_result(
+                "matrix:run-complete",
+                expected_keys == observed_set and not duplicates,
+                "matrix-integrity",
+                sorted(expected_keys),
+                {"observed": sorted(observed_set), "duplicates": duplicates},
+            )
+        )
+
+    if not aggregate_keys:
+        raise ValueError(f"no retained case artifacts found under {paths}")
+    selected_ids = set(case_by_id)
+    observed_known_ids = {case_id for case_id, _, _ in aggregate_keys if case_id in selected_ids}
+    unknown_aggregate = sorted({case_id for case_id, _, _ in aggregate_keys} - selected_ids)
+    matrix_assertions.append(
+        _assertion_result(
+            "matrix:aggregate-complete",
+            observed_known_ids == selected_ids,
+            "matrix-integrity",
+            sorted(selected_ids),
+            sorted(observed_known_ids),
+        )
+    )
+    aggregate_duplicates = sorted(key for key in set(aggregate_keys) if aggregate_keys.count(key) > 1)
+    matrix_assertions.append(
+        _assertion_result(
+            "matrix:aggregate-unique",
+            not aggregate_duplicates,
+            "matrix-integrity",
+            "each case/model/repeat exactly once",
+            aggregate_duplicates,
+        )
+    )
+    matrix_assertions.append(
+        _assertion_result(
+            "matrix:aggregate-known",
+            not unknown_aggregate,
+            "matrix-integrity",
+            "no unknown cases",
+            unknown_aggregate,
+        )
+    )
+    expected_aggregate = {
+        (case_id, model, repeat)
+        for case_id in selected_ids
+        for model in aggregate_models
+        for repeat in aggregate_repeats
+    }
+    observed_known_keys = {key for key in aggregate_keys if key[0] in selected_ids}
+    matrix_assertions.append(
+        _assertion_result(
+            "matrix:aggregate-model-repeat-complete",
+            bool(expected_aggregate) and observed_known_keys == expected_aggregate,
+            "matrix-integrity",
+            sorted(expected_aggregate),
+            sorted(observed_known_keys),
+        )
+    )
+    results.append(
+        {
+            "id": "__retained-matrix__",
+            "matrix": True,
+            "passed": all(item["passed"] for item in matrix_assertions),
+            "assertions": matrix_assertions,
+            "artifacts": ", ".join(str(path) for path in paths),
+            "model": "<aggregate>",
+            "repeat": 0,
+            "mode": "retained",
+        }
+    )
     return results
+
+
+def validate_existing_path(path: Path, cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Backward-compatible single-root retained validation."""
+    return validate_existing_paths([path], cases)
 
 
 def print_results(results: list[dict[str, Any]], label: str, run_root: Path | None = None) -> int:
     for result in results:
         marker = "PASS" if result["passed"] else "FAIL"
-        print(f"{marker} {result['id']} model={result.get('model')} repeat={result.get('repeat')}: {result['artifacts']}")
+        if result.get("matrix"):
+            print(f"{marker} RETAINED MATRIX: {result['artifacts']}")
+        else:
+            print(f"{marker} {result['id']} model={result.get('model')} repeat={result.get('repeat')}: {result['artifacts']}")
         for assertion in result["assertions"]:
             if not assertion["passed"]:
                 print(f"  - [{assertion['kind']}] {assertion['id']}: expected={assertion['expected']!r} actual={assertion['actual']!r}")
+    case_results = [result for result in results if not result.get("matrix")]
     failed = sum(not result["passed"] for result in results)
-    print(f"{label}: {len(results) - failed}/{len(results)} passed")
+    case_failed = sum(not result["passed"] for result in case_results)
+    print(f"{label}: {len(case_results) - case_failed}/{len(case_results)} cases passed; matrix={'PASS' if all(result['passed'] for result in results if result.get('matrix')) else 'FAIL'}")
     if run_root is not None:
         print(f"RUN DIRECTORY: {run_root}")
     return 1 if failed else 0
@@ -1085,7 +2304,7 @@ def parse_args() -> argparse.Namespace:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--baseline", action="store_true")
     mode.add_argument("--forward", action="store_true")
-    mode.add_argument("--validate-existing", type=Path, metavar="PATH")
+    mode.add_argument("--validate-existing", type=Path, action="append", metavar="PATH")
     parser.add_argument("--model", action="append", metavar="MODEL")
     parser.add_argument("--agent-command", metavar="PATH")
     parser.add_argument("--repeat", type=int, default=1)
@@ -1118,7 +2337,8 @@ def main() -> int:
         return 0
     if args.validate_existing:
         try:
-            results = validate_existing_path(args.validate_existing.resolve(), cases)
+            retained_paths = [path.resolve() for path in args.validate_existing]
+            results = validate_existing_paths(retained_paths, cases)
         except (OSError, ValueError, json.JSONDecodeError) as error:
             print(f"HARNESS ERROR: {error}", file=sys.stderr)
             return 2
