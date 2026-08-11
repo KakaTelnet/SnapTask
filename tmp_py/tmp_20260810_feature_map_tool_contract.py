@@ -703,6 +703,8 @@ class CliSchemaContract(unittest.TestCase):
                 "session-invalidate",
                 "validate-packet",
                 "validate-graph",
+                "render",
+                "lint",
             }
             for command, arguments in commands.items():
                 with self.subTest(command=command):
@@ -4057,6 +4059,283 @@ class ReparseGuardRound4Contract(unittest.TestCase):
             else:
                 actual = tool._lfs_state(root)
                 self.assertEqual(actual["unsupported_files"], ["assets/data.bin"])
+
+
+class RenderLintCleanupContract(unittest.TestCase):
+    SECTION_TITLES = (
+        "Document identity",
+        "Project snapshot",
+        "Scope and boundaries",
+        "Method and evidence rules",
+        "State and confidence legend",
+        "Product overview",
+        "Role and permission map",
+        "Product-surface map",
+        "Feature overview",
+        "Detailed feature map",
+        "Cross-cutting product functions",
+        "Non-functional product characteristics",
+        "Non-current functions and isolated evidence",
+        "Investigation and validation record",
+        "Coverage report",
+        "Evidence index",
+    )
+
+    def setUp(self) -> None:
+        self.tool = load_tool()
+
+    def snapshot(
+        self,
+        root: Path,
+        *,
+        output_path: Path | None = None,
+        kind: str = "non-git",
+    ) -> dict[str, object]:
+        project = root / "project"
+        project.mkdir(parents=True, exist_ok=True)
+        source = project / "src" / "example.py"
+        source.parent.mkdir(exist_ok=True)
+        source.write_text("def example():\n    return 'report'\n", encoding="utf-8")
+        session_root = root / "session"
+        session_root.mkdir(exist_ok=True)
+        output = output_path or root / "maps" / "feature-map.md"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        manifest = self.tool.scan_manifest(project, [])
+        snapshot: dict[str, object] = {
+            "schema_version": 1,
+            "protocol_version": "1.0",
+            "snapshot_id": "snapshot-1",
+            "kind": kind,
+            "source": str(project.resolve()),
+            "project_source": str(project.resolve()),
+            "requested_ref": None,
+            "analysis_root": str(project.resolve()),
+            "evidence_base": str(project.resolve()),
+            "session_root": str(session_root.resolve()),
+            "output_path": str(output.resolve()),
+            "exclusions": [],
+            "manifest": manifest,
+            "manifest_digest": manifest["digest"],
+            "stable_at_start": True,
+        }
+        if kind == "git":
+            snapshot.update(
+                {
+                    "commit_id": "a" * 40,
+                    "resolved_ref": {
+                        "requested": "main",
+                        "resolved_kind": "branch",
+                        "resolved_name": "main",
+                    },
+                    "dirty": False,
+                    "shallow": False,
+                    "uncommitted_files_included": True,
+                    "submodules": [],
+                    "lfs": {"required": False, "files": [], "unsupported_files": []},
+                }
+            )
+        else:
+            snapshot.update(
+                {
+                    "newest_paths": manifest["newest_paths"],
+                    "newest_mtime": manifest["newest_mtime"],
+                }
+            )
+        return snapshot
+
+    def cli_case(self, root: Path) -> tuple[dict[str, object], dict[str, object], Path, Path, Path]:
+        snapshot = self.snapshot(root)
+        session_root = Path(str(snapshot["session_root"]))
+        graph = packet_graph_graph()
+        session = packet_graph_session(status="ACCEPTED")
+        session["current_phase"] = "RENDER"
+        self.tool.save_session(session_root, session)
+        snapshot_path = session_root / "snapshot.json"
+        graph_path = session_root / "graph.json"
+        draft_path = session_root / "draft.md"
+        self.tool.atomic_write_json(snapshot_path, snapshot)
+        self.tool.atomic_write_json(graph_path, graph)
+        return snapshot, graph, snapshot_path, graph_path, draft_path
+
+    def test_RenderLintCleanup_render_has_all_sections_indexes_details_counts_and_one_evidence_record(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = self.snapshot(root)
+            graph = packet_graph_graph()
+            graph["current_features"][0]["name"] = "Route | API `Report.get`"
+            graph["current_features"][0]["external_side_effects"] = [
+                {"effect": "Sends an audit event", "evidence_refs": ["evidence-1"]}
+            ]
+            graph["investigation_items"][0].update(
+                {
+                    "terminal_classification": "BLOCKED",
+                    "blocked": {
+                        "reason_category": "PERMISSION_DENIED",
+                        "affected_paths": ["src/private"],
+                        "affected_surfaces": ["surface-web"],
+                        "roles": ["role-operator"],
+                        "domains": ["reporting"],
+                        "affected_claim_ids": ["feature-1"],
+                        "evidence_chain_ids": ["feature-1:chain:entry"],
+                        "attempted_static_alternatives": ["Inspected public route registration"],
+                        "supporting_ids": ["decision-denied"],
+                        "residual_impact": "Private route behavior remains unknown.",
+                    },
+                }
+            )
+            graph["coverage"]["blocked_counts"] = {"PERMISSION_DENIED": 1}
+
+            text = self.tool.render_markdown(snapshot, graph)
+
+            headings = [line[3:] for line in text.splitlines() if line.startswith("## ")]
+            self.assertEqual(headings, list(self.SECTION_TITLES))
+            self.assertIn("Route \\| API `Report.get`", text)
+            self.assertIn("role-operator", text)
+            self.assertIn("surface-web", text)
+            for required_field in (
+                "Current behavior",
+                "Product intent",
+                "Intent delta",
+                "Production reachability",
+                "Chain coverage",
+                "External side effects",
+            ):
+                self.assertIn(required_field, text)
+            self.assertIn("Primary-container counts", text)
+            self.assertIn("Private route behavior remains unknown.", text)
+            evidence_section = text.split("## Evidence index", 1)[1]
+            self.assertEqual(evidence_section.count("evidence-1"), 1)
+
+    def test_RenderLintCleanup_render_uses_git_commit_or_non_git_newest_file_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            graph = packet_graph_graph()
+            non_git = self.tool.render_markdown(self.snapshot(root / "nongit"), graph)
+            self.assertIn("Newest file paths", non_git)
+            self.assertIn("src/example.py", non_git)
+            git = self.tool.render_markdown(self.snapshot(root / "git", kind="git"), graph)
+            self.assertIn("Commit ID", git)
+            self.assertIn("a" * 40, git)
+            self.assertNotIn("Newest file paths", git)
+
+    def test_RenderLintCleanup_lint_rejects_sensitive_values_placeholders_and_structural_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = self.snapshot(root)
+            graph = packet_graph_graph()
+            clean = self.tool.render_markdown(snapshot, graph)
+            self.assertEqual(self.tool.lint_markdown(clean, snapshot, graph), [])
+            sensitive = clean + "\nBearer ghp_123456789012345678901234567890123456\n"
+            self.assertTrue(any("sensitive" in error.lower() for error in self.tool.lint_markdown(sensitive, snapshot, graph)))
+            placeholder = clean.replace("The registered route displays a report.", "TBD")
+            self.assertTrue(any("placeholder" in error.lower() for error in self.tool.lint_markdown(placeholder, snapshot, graph)))
+            missing_section = clean.replace("## Coverage report", "## Coverage summary", 1)
+            self.assertTrue(any("section" in error.lower() for error in self.tool.lint_markdown(missing_section, snapshot, graph)))
+
+    def test_RenderLintCleanup_evidence_ids_with_shared_prefix_are_counted_as_table_cells(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = self.snapshot(root)
+            graph = packet_graph_graph()
+            graph["canonical_evidence"].append(
+                {
+                    **graph["canonical_evidence"][0],
+                    "evidence_id": "evidence-10",
+                    "path": "src/second.py",
+                }
+            )
+            graph["coverage"]["evidence_count"] = 2
+            clean = self.tool.render_markdown(snapshot, graph)
+            self.assertEqual(self.tool.lint_markdown(clean, snapshot, graph), [])
+
+    def test_RenderLintCleanup_choose_output_path_suffixes_generated_collisions_and_rejects_named_collision(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            now = datetime(2026, 8, 10, 12, 0)
+            self.assertEqual(self.tool.choose_output_path(root, now).name, "feature-map-20260810-1200.md")
+            (root / "feature-map-20260810-1200.md").write_text("old\n", encoding="utf-8")
+            (root / "feature-map-20260810-1200-02.md").write_text("old\n", encoding="utf-8")
+            self.assertEqual(self.tool.choose_output_path(root, now).name, "feature-map-20260810-1200-03.md")
+            named = root / "chosen.md"
+            self.assertEqual(self.tool.choose_output_path(named, now), named.resolve())
+            named.write_text("keep\n", encoding="utf-8")
+            with self.assertRaisesRegex(self.tool.ContractError, "user-named"):
+                self.tool.choose_output_path(named, now)
+
+    def test_RenderLintCleanup_non_git_stability_uses_final_manifest_fingerprint(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = self.snapshot(root)
+            project = Path(str(snapshot["analysis_root"]))
+            self.assertEqual(self.tool.verify_stable_snapshot(snapshot, project), [])
+            (project / "src" / "example.py").write_text("changed\n", encoding="utf-8")
+            errors = self.tool.verify_stable_snapshot(snapshot, project)
+            self.assertTrue(any("manifest" in error.lower() for error in errors), errors)
+
+    def test_RenderLintCleanup_cleanup_returns_only_exact_disjoint_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir).resolve()
+            session = root / "session"
+            remote = root / "feature-map-remote-contract"
+            output = root / "maps" / "feature-map.md"
+            session.mkdir()
+            remote.mkdir()
+            output.parent.mkdir()
+            self.assertEqual(self.tool.validate_cleanup_targets(session, remote, output), [str(session), str(remote)])
+            for unsafe_session, unsafe_remote, unsafe_output in (
+                (root, None, output),
+                (session, None, session / "feature-map.md"),
+                (session, remote, remote / "feature-map.md"),
+                (session, output.parent, output),
+                (Path(root.anchor), None, output),
+            ):
+                with self.subTest(session=unsafe_session, remote=unsafe_remote, output=unsafe_output):
+                    with self.assertRaises(self.tool.ContractError):
+                        self.tool.validate_cleanup_targets(unsafe_session, unsafe_remote, unsafe_output)
+            with self.assertRaises(self.tool.ContractError):
+                self.tool.validate_cleanup_targets(session / "*", None, output)
+            arbitrary_workspace = root / "arbitrary-workspace"
+            arbitrary_workspace.mkdir()
+            with self.assertRaisesRegex(self.tool.ContractError, "managed temporary clone"):
+                self.tool.validate_cleanup_targets(session, arbitrary_workspace, output)
+
+    def test_RenderLintCleanup_render_lint_publish_uses_exact_digest_and_atomic_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot, _, snapshot_path, graph_path, draft_path = self.cli_case(root)
+            common = ["--session-root", str(snapshot["session_root"]), "--snapshot", str(snapshot_path), "--graph", str(graph_path)]
+            self.assertEqual(self.tool.main(["render", *common, "--draft", str(draft_path)]), 0)
+            rendered = draft_path.read_bytes()
+            self.assertFalse(Path(str(snapshot["output_path"])).exists())
+            self.assertEqual(self.tool.main(["lint", *common, "--markdown", str(draft_path)]), 0)
+            self.assertEqual(self.tool.main(["render", *common, "--draft", str(draft_path), "--publish"]), 0)
+            self.assertEqual(Path(str(snapshot["output_path"])).read_bytes(), rendered)
+            session = self.tool.load_session(Path(str(snapshot["session_root"])))
+            artifacts = list(session["artifact_registry"].values())
+            self.assertTrue(any(item.get("artifact_type") == "linted_output" and item.get("status") == "PUBLISHED_ATOMIC" for item in artifacts))
+
+    def test_RenderLintCleanup_lint_failure_preserves_existing_output_and_publish_requires_exact_linted_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot, _, snapshot_path, graph_path, draft_path = self.cli_case(root)
+            common = ["--session-root", str(snapshot["session_root"]), "--snapshot", str(snapshot_path), "--graph", str(graph_path)]
+            self.assertEqual(self.tool.main(["render", *common, "--draft", str(draft_path)]), 0)
+            output = Path(str(snapshot["output_path"]))
+            output.write_bytes(b"preserve me\n")
+            draft_path.write_text(draft_path.read_text(encoding="utf-8") + "\nTBD\n", encoding="utf-8")
+            self.assertEqual(self.tool.main(["lint", *common, "--markdown", str(draft_path)]), 2)
+            self.assertEqual(self.tool.main(["render", *common, "--draft", str(draft_path), "--publish"]), 3)
+            self.assertEqual(output.read_bytes(), b"preserve me\n")
+
+    def test_RenderLintCleanup_snapshot_drift_exits_four_before_render_or_publish(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot, _, snapshot_path, graph_path, draft_path = self.cli_case(root)
+            common = ["--session-root", str(snapshot["session_root"]), "--snapshot", str(snapshot_path), "--graph", str(graph_path)]
+            project_file = Path(str(snapshot["analysis_root"])) / "src" / "example.py"
+            project_file.write_text("drift\n", encoding="utf-8")
+            self.assertEqual(self.tool.main(["render", *common, "--draft", str(draft_path)]), 4)
+            self.assertFalse(draft_path.exists())
 
 
 if __name__ == "__main__":

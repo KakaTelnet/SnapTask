@@ -377,6 +377,39 @@ FEATURE_REQUIRED_FIELDS = (
     "unknowns",
 )
 
+MARKDOWN_SECTION_TITLES = (
+    "Document identity",
+    "Project snapshot",
+    "Scope and boundaries",
+    "Method and evidence rules",
+    "State and confidence legend",
+    "Product overview",
+    "Role and permission map",
+    "Product-surface map",
+    "Feature overview",
+    "Detailed feature map",
+    "Cross-cutting product functions",
+    "Non-functional product characteristics",
+    "Non-current functions and isolated evidence",
+    "Investigation and validation record",
+    "Coverage report",
+    "Evidence index",
+)
+
+SENSITIVE_MARKDOWN_PATTERNS = (
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", re.IGNORECASE),
+    re.compile(r"\b(?:ghp|github_pat|glpat)-?_[A-Za-z0-9_-]{20,}\b", re.IGNORECASE),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b", re.IGNORECASE),
+    re.compile(r"\b(?:password|passwd|api[_-]?key|secret|token)\s*[:=]\s*[^\s|]{8,}", re.IGNORECASE),
+)
+PLACEHOLDER_MARKDOWN_PATTERNS = (
+    re.compile(r"(?<![A-Za-z0-9])(?:TODO|TBD|FIXME|XXX)(?![A-Za-z0-9])", re.IGNORECASE),
+    re.compile(r"\{\{[^{}]+\}\}"),
+    re.compile(r"<(?:(?:insert|placeholder|fill)[^>]*)>", re.IGNORECASE),
+    re.compile(r"\?\?\?"),
+)
+
 
 class ContractError(ValueError):
     """Report invalid user input or an artifact contract violation."""
@@ -4993,6 +5026,632 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
     return errors
 
 
+def _markdown_cell(value: Any) -> str:
+    if value is None or value == "" or value == [] or value == {}:
+        return "Not applicable: none recorded in the validated graph."
+    if isinstance(value, bool):
+        text = "Yes" if value else "No"
+    elif isinstance(value, Mapping):
+        text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(", ", ": "))
+    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        text = "; ".join(_markdown_cell(item) for item in value)
+    else:
+        text = str(value)
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\r\n", "<br>").replace("\n", "<br>")
+
+
+def _markdown_list(value: Any) -> str:
+    if not isinstance(value, list) or not value:
+        return "Not applicable: none recorded in the validated graph."
+    return ", ".join(str(item) for item in value)
+
+
+def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> list[str]:
+    rendered = [
+        "| " + " | ".join(_markdown_cell(header) for header in headers) + " |",
+        "| " + " | ".join("---" for _ in headers) + " |",
+    ]
+    if rows:
+        rendered.extend(
+            "| " + " | ".join(_markdown_cell(cell) for cell in row) + " |" for row in rows
+        )
+    else:
+        rendered.append(
+            "| "
+            + " | ".join(
+                ["Not applicable: no validated records.", *(["Not applicable."] * (len(headers) - 1))]
+            )
+            + " |"
+        )
+    return rendered
+
+
+def _append_section(lines: list[str], title: str) -> None:
+    lines.extend((f"## {title}", ""))
+
+
+def _append_label(lines: list[str], label: str, value: Any) -> None:
+    lines.extend((f"- {label}: {_markdown_cell(value)}",))
+
+
+def _feature_detail_lines(feature: Mapping[str, Any]) -> list[str]:
+    feature_id = feature.get("feature_id", "unknown-feature")
+    lines = [f"### {_markdown_cell(feature_id)} — {_markdown_cell(feature.get('name'))}", ""]
+    scalar_fields = (
+        ("Feature type", "feature_type"),
+        ("Domain", "domain"),
+        ("Roles", "roles"),
+        ("System actor", "system_actor"),
+        ("Product goal", "product_goal"),
+        ("Business object", "business_object"),
+        ("Observable result", "observable_result"),
+        ("Surfaces", "surfaces"),
+        ("State", "state"),
+        ("Confidence", "confidence"),
+        ("Current behavior", "current_behavior"),
+        ("Product intent", "product_intent"),
+        ("Intent delta", "intent_delta"),
+        ("Production reachability", "production_reachability"),
+        ("Dead-code assessment", "dead_code_assessment"),
+        ("Availability conditions", "availability_conditions"),
+        ("Paths", "paths"),
+        ("Interactions", "interactions"),
+        ("Data and state effects", "data_state_effects"),
+        ("External side effects", "external_side_effects"),
+        ("Evidence groups", "evidence_groups"),
+        ("Evidence references", "evidence_refs"),
+        ("Contrary evidence references", "contrary_evidence_refs"),
+        ("Coverage references", "coverage_refs"),
+        ("Unknowns", "unknowns"),
+    )
+    for label, field in scalar_fields:
+        _append_label(lines, label, feature.get(field))
+    lines.extend(("", "#### Chain coverage", ""))
+    chain_rows = [
+        (
+            stage.get("stage"),
+            stage.get("rating"),
+            stage.get("material"),
+            stage.get("evidence_refs"),
+            stage.get("rationale"),
+        )
+        for stage in feature.get("chain_coverage", [])
+        if isinstance(stage, Mapping)
+    ]
+    lines.extend(
+        _markdown_table(
+            ("Stage", "Rating", "Material", "Evidence references", "Rationale"),
+            chain_rows,
+        )
+    )
+    lines.append("")
+    return lines
+
+
+def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> str:
+    """Render deterministic Markdown from validated snapshot and graph artifacts."""
+    if not isinstance(snapshot, Mapping) or not isinstance(graph, Mapping):
+        raise ContractError("render requires snapshot and graph objects")
+    metadata = graph.get("metadata")
+    if not isinstance(metadata, Mapping):
+        raise ContractError("render requires validated graph metadata")
+    coverage = graph.get("coverage") if isinstance(graph.get("coverage"), Mapping) else {}
+    current_features = [item for item in graph.get("current_features", []) if isinstance(item, Mapping)]
+    non_current = [item for item in graph.get("non_current_functions", []) if isinstance(item, Mapping)]
+    isolated = [item for item in graph.get("isolated_evidence", []) if isinstance(item, Mapping)]
+    roles = [item for item in graph.get("roles", []) if isinstance(item, Mapping)]
+    surfaces = [item for item in graph.get("surfaces", []) if isinstance(item, Mapping)]
+    items = [item for item in graph.get("investigation_items", []) if isinstance(item, Mapping)]
+    evidence = [item for item in graph.get("canonical_evidence", []) if isinstance(item, Mapping)]
+    all_features = [*current_features, *non_current]
+    state_counts = {state: sum(feature.get("state") == state for feature in all_features) for state in sorted(FEATURE_STATES)}
+    confidence_counts = {
+        confidence: sum(feature.get("confidence") == confidence for feature in all_features)
+        for confidence in ("High", "Medium", "Low")
+    }
+    domains = sorted(
+        {str(feature.get("domain")) for feature in all_features if feature.get("domain")}
+    )
+    lines = ["# Product Feature Map", ""]
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[0])
+    identity_rows = (
+        ("Document name", "Product Feature Map"),
+        ("Project or product", snapshot.get("project_name", Path(str(snapshot.get("analysis_root", "project"))).name)),
+        ("Source type", snapshot.get("kind")),
+        ("Redacted source address", snapshot.get("project_source", snapshot.get("source"))),
+        ("Requested ref", snapshot.get("requested_ref")),
+        ("Output filename", Path(str(snapshot.get("output_path", "feature-map.md"))).name),
+        ("Analysis start", metadata.get("created_at")),
+        ("Analysis end", metadata.get("updated_at")),
+        ("Time zone", "Recorded by ISO 8601 offsets in analysis timestamps."),
+        ("Output language", snapshot.get("output_language", "Repository and product terms preserved as recorded.")),
+        ("Protocol version", graph.get("protocol_version")),
+    )
+    lines.extend(_markdown_table(("Field", "Value"), identity_rows))
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[1])
+    snapshot_rows: list[tuple[Any, Any]] = [
+        ("Snapshot ID", snapshot.get("snapshot_id")),
+        ("Snapshot kind", snapshot.get("kind")),
+        ("Manifest digest", snapshot.get("manifest_digest")),
+    ]
+    if snapshot.get("kind") == "git":
+        snapshot_rows.extend(
+            (
+                ("Commit ID", snapshot.get("commit_id")),
+                ("Resolved ref", snapshot.get("resolved_ref")),
+                ("Dirty working tree", snapshot.get("dirty")),
+                ("Uncommitted files analyzed", snapshot.get("uncommitted_files_included")),
+                ("Shallow clone", snapshot.get("shallow")),
+                ("Submodules", snapshot.get("submodules")),
+                ("Git LFS", snapshot.get("lfs")),
+            )
+        )
+    else:
+        snapshot_rows.extend(
+            (
+                ("Newest file paths", snapshot.get("newest_paths")),
+                ("Newest file mtime", snapshot.get("newest_mtime")),
+            )
+        )
+    lines.extend(_markdown_table(("Field", "Value"), snapshot_rows))
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[2])
+    scope_rows = (
+        ("Analysis root", snapshot.get("analysis_root")),
+        ("Evidence base", snapshot.get("evidence_base")),
+        ("Explicit exclusions", snapshot.get("exclusions")),
+        ("Default output exclusion", "feature-map*.md"),
+        ("Blocked investigation items", [item.get("item_id") for item in items if item.get("terminal_classification") == "BLOCKED"]),
+        ("External-source decisions", [review.get("review_id") for review in graph.get("human_review_requests", []) if isinstance(review, Mapping)]),
+    )
+    lines.extend(_markdown_table(("Boundary", "Validated value"), scope_rows))
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[3])
+    lines.extend(
+        (
+            "This document is a complete rebuild from one stable snapshot. It presents validated graph records only. ",
+            "Top-down surface discovery and bottom-up evidence tracing feed separate current-behavior and product-intent fields. Production reachability, dead-code assessment, role splitting, chain coverage, uncertainty research, normalization, and omission audit remain explicit in the records below.",
+            "",
+            "Canonical evidence is stored once in the Evidence index; feature, role, surface, and coverage sections reference evidence IDs.",
+            "",
+        )
+    )
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[4])
+    lines.extend(
+        _markdown_table(
+            ("Dimension", "Value", "Meaning"),
+            (
+                ("State", "Implemented", "Reachable behavior with complete material chain support."),
+                ("State", "Partially implemented", "Reachable behavior with a material missing chain stage."),
+                ("State", "Declared", "Declared product function without established current implementation."),
+                ("State", "Planned", "Future intent supported by planning evidence."),
+                ("State", "Disabled or deprecated", "Non-current, disabled, stopped, or deprecated function."),
+                ("State", "Uncertain or conflicting", "Evidence remains unresolved or conflicts."),
+                ("Confidence", "High", "Strong, direct evidence with no material unresolved gap."),
+                ("Confidence", "Medium", "Supported conclusion with bounded residual uncertainty."),
+                ("Confidence", "Low", "Material uncertainty remains after required investigation."),
+            ),
+        )
+    )
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[5])
+    overview_rows = (
+        ("Audiences and roles", [role.get("role_id") for role in roles]),
+        ("Product domains", domains),
+        ("Product surfaces", [surface.get("surface_id") for surface in surfaces]),
+        ("Primary-container counts", coverage.get("primary_container_counts")),
+        ("Feature count", coverage.get("feature_count")),
+        ("Evidence count", coverage.get("evidence_count")),
+        ("State counts", state_counts),
+        ("Confidence counts", confidence_counts),
+        ("Surface coverage", coverage.get("surface_counts")),
+        ("Blocked residual risks", coverage.get("blocked_counts")),
+    )
+    lines.extend(_markdown_table(("Measure", "Value"), overview_rows))
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[6])
+    role_rows = [
+        (
+            role.get("role_id"),
+            role.get("name"),
+            role.get("actor_type"),
+            role.get("goals"),
+            role.get("permissions"),
+            role.get("data_scope"),
+            role.get("accessible_domains"),
+            role.get("common_features"),
+            role.get("distinct_features"),
+            role.get("placeholder"),
+            role.get("investigation_status"),
+        )
+        for role in roles
+    ]
+    lines.extend(
+        _markdown_table(
+            (
+                "Role ID", "Name", "Actor type", "Goals", "Permissions", "Data scope",
+                "Domains", "Current common features", "Current distinct features", "Placeholder",
+                "Investigation status",
+            ),
+            role_rows,
+        )
+    )
+    lines.extend(("", "### Role-by-domain index", ""))
+    role_domain_rows = []
+    for role in roles:
+        role_id = role.get("role_id")
+        role_isolated = [item.get("item_id") for item in isolated if role_id in item.get("role_ids", [])]
+        for domain in role.get("accessible_domains", []) or ["Not applicable"]:
+            role_domain_rows.append(
+                (
+                    role_id,
+                    domain,
+                    [feature.get("feature_id") for feature in current_features if role_id in feature.get("roles", []) and feature.get("domain") == domain],
+                    [feature.get("feature_id") for feature in non_current if role_id in feature.get("roles", []) and feature.get("domain") == domain],
+                    role_isolated,
+                )
+            )
+    lines.extend(_markdown_table(("Role ID", "Domain", "Current feature IDs", "Non-current feature IDs", "Isolated item IDs"), role_domain_rows))
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[7])
+    surface_rows = [
+        (
+            surface.get("surface_id"),
+            surface.get("surface_type"),
+            surface.get("name"),
+            surface.get("terminal_classification"),
+            surface.get("terminal_refs"),
+        )
+        for surface in surfaces
+    ]
+    lines.extend(_markdown_table(("Surface ID", "Type", "Name", "Terminal classification", "Terminal references"), surface_rows))
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[8])
+    feature_rows = [
+        (feature.get("domain"), feature.get("feature_id"), feature.get("name"), feature.get("feature_type"), feature.get("roles") or feature.get("system_actor"), feature.get("state"), feature.get("confidence"))
+        for feature in current_features
+    ]
+    lines.extend(_markdown_table(("Domain", "Feature ID", "Name", "Type", "Primary role or actor", "State", "Confidence"), feature_rows))
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[9])
+    if current_features:
+        for feature in sorted(current_features, key=lambda item: (str(item.get("domain")), str(item.get("feature_id")))):
+            lines.extend(_feature_detail_lines(feature))
+    else:
+        lines.extend(("Not applicable: no current features occur in the validated graph.", ""))
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[10])
+    lines.extend(
+        (
+            "The validated graph does not define a separate cross-cutting-function container. Evidence-supported cross-cutting behavior remains attached to the referenced current or non-current feature IDs in the detailed registers.",
+            "",
+        )
+    )
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[11])
+    lines.extend(
+        (
+            "The validated graph does not define a separate non-functional-characteristic container. Code-, configuration-, test-, and document-supported characteristics remain attached to their feature claims and evidence IDs; no additional characteristic is inferred during rendering.",
+            "",
+        )
+    )
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[12])
+    lines.extend(("### Non-current function register", ""))
+    if non_current:
+        for feature in sorted(non_current, key=lambda item: str(item.get("feature_id"))):
+            lines.extend(_feature_detail_lines(feature))
+    else:
+        lines.extend(("Not applicable: no non-current functions occur in the validated graph.", ""))
+    lines.extend(("### Isolated evidence register", ""))
+    isolated_rows = [
+        (
+            item.get("item_id", item.get("feature_id")),
+            item.get("artifact_type"),
+            item.get("discovered_behavior"),
+            item.get("production_reachability_search"),
+            item.get("dead_code_assessment"),
+            item.get("missing_product_link"),
+            item.get("role_ids"),
+            item.get("evidence_refs"),
+            item.get("investigation_outcome"),
+            item.get("confidence"),
+            item.get("terminal_classification"),
+        )
+        for item in isolated
+    ]
+    lines.extend(_markdown_table(("Item ID", "Artifact type", "Discovered behavior", "Reachability search", "Dead-code assessment", "Missing product link", "Roles", "Evidence", "Outcome", "Confidence", "Terminal"), isolated_rows))
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[13])
+    packet_rows = [
+        (packet.get("packet_id"), packet.get("task_id"), packet.get("task_summary"), packet.get("conclusion"), packet.get("remaining_unknowns"), packet.get("commands_observed"))
+        for packet in graph.get("accepted_packets", [])
+        if isinstance(packet, Mapping)
+    ]
+    lines.extend(_markdown_table(("Packet ID", "Task ID", "Summary", "Conclusion", "Remaining unknowns", "Executed commands"), packet_rows))
+    lines.extend(("", "### Human-review requests", ""))
+    review_rows = [
+        (review.get("review_id"), review.get("status"), review.get("blocking"), review.get("question"), review.get("affected_claim_ids"))
+        for review in graph.get("human_review_requests", [])
+        if isinstance(review, Mapping)
+    ]
+    lines.extend(_markdown_table(("Review ID", "Status", "Blocking", "Question", "Affected claims"), review_rows))
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[14])
+    coverage_rows = [(key.replace("_", " ").title(), value) for key, value in sorted(coverage.items())]
+    lines.extend(_markdown_table(("Coverage measure", "Value"), coverage_rows))
+    lines.extend(("", "### Blocked impacts", ""))
+    blocked_rows = []
+    for item in items:
+        blocked = item.get("blocked")
+        if item.get("terminal_classification") == "BLOCKED" and isinstance(blocked, Mapping):
+            blocked_rows.append(
+                (
+                    item.get("item_id"),
+                    blocked.get("reason_category"),
+                    blocked.get("affected_paths"),
+                    blocked.get("affected_surfaces"),
+                    blocked.get("roles"),
+                    blocked.get("domains"),
+                    blocked.get("affected_claim_ids"),
+                    blocked.get("evidence_chain_ids"),
+                    blocked.get("attempted_static_alternatives"),
+                    blocked.get("residual_impact"),
+                    blocked.get("supporting_ids"),
+                )
+            )
+    lines.extend(_markdown_table(("Item ID", "Reason", "Paths", "Surfaces", "Roles", "Domains", "Claims", "Evidence chains", "Static alternatives", "Residual impact", "Supporting IDs"), blocked_rows))
+    lines.append("")
+
+    _append_section(lines, MARKDOWN_SECTION_TITLES[15])
+    evidence_rows = [
+        (
+            reference.get("evidence_id"),
+            reference.get("path"),
+            reference.get("symbol", reference.get("location")),
+            (
+                f"{reference.get('line_start')}-{reference.get('line_end')}"
+                if reference.get("line_start") is not None
+                else "Not applicable: no line range recorded."
+            ),
+            reference.get("evidence_type"),
+            reference.get("claim_ids"),
+        )
+        for reference in sorted(evidence, key=lambda item: str(item.get("evidence_id")))
+    ]
+    lines.extend(_markdown_table(("Evidence ID", "Evidence-base-relative path", "Symbol or location", "Lines", "Evidence type", "Associated claim IDs"), evidence_rows))
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def lint_markdown(
+    text: str, snapshot: Mapping[str, Any], graph: Mapping[str, Any]
+) -> list[str]:
+    """Validate deterministic structure, reconciliation, and publication hygiene."""
+    if not isinstance(text, str):
+        return ["markdown: expected text"]
+    errors: list[str] = []
+    headings = [line[3:] for line in text.splitlines() if line.startswith("## ")]
+    if headings != list(MARKDOWN_SECTION_TITLES):
+        errors.append("section order: expected all 16 required sections exactly once")
+    for pattern in SENSITIVE_MARKDOWN_PATTERNS:
+        if pattern.search(text):
+            errors.append("sensitive pattern: Markdown contains credential-like material")
+            break
+    for pattern in PLACEHOLDER_MARKDOWN_PATTERNS:
+        if pattern.search(text):
+            errors.append("placeholder: unresolved placeholder marker remains")
+            break
+    expected = render_markdown(snapshot, graph)
+    if text != expected:
+        errors.append("deterministic rendering: draft differs from the validated snapshot and graph")
+    evidence_section = text.split("## Evidence index", 1)
+    if len(evidence_section) == 2:
+        for reference in graph.get("canonical_evidence", []):
+            if not isinstance(reference, Mapping):
+                continue
+            evidence_id = reference.get("evidence_id")
+            if isinstance(evidence_id, str):
+                cell_prefix = f"| {_markdown_cell(evidence_id)} |"
+                occurrences = sum(
+                    line.startswith(cell_prefix) for line in evidence_section[1].splitlines()
+                )
+                if occurrences != 1:
+                    errors.append(f"evidence index: {evidence_id} must occur exactly once")
+    coverage = graph.get("coverage")
+    if isinstance(coverage, Mapping):
+        counts = coverage.get("primary_container_counts")
+        if counts is not None and _markdown_cell(counts) not in text:
+            errors.append("primary-container counts: rendered count is missing")
+    return errors
+
+
+def verify_stable_snapshot(original: Mapping[str, Any], root: Path) -> list[str]:
+    """Recompute the source identity without mutating the analyzed project."""
+    if not isinstance(original, Mapping):
+        return ["snapshot: expected object"]
+    errors: list[str] = []
+    try:
+        analysis_root = Path(root).resolve(strict=True)
+    except OSError as exc:
+        return [f"analysis root: cannot resolve: {exc}"]
+    expected_root = original.get("analysis_root")
+    if not isinstance(expected_root, str) or analysis_root != Path(expected_root).resolve():
+        errors.append("analysis root: does not match original snapshot")
+        return errors
+    exclusions = original.get("exclusions", [])
+    if not isinstance(exclusions, list) or not all(isinstance(item, str) for item in exclusions):
+        return ["snapshot exclusions: expected string array"]
+    try:
+        manifest = scan_manifest(analysis_root, exclusions)
+    except ContractError as exc:
+        return [str(exc)]
+    if manifest.get("digest") != original.get("manifest_digest"):
+        errors.append("manifest fingerprint changed since the original snapshot")
+    if original.get("kind") == "git":
+        commit_id = _git(analysis_root, "rev-parse", "HEAD", allow_failure=True)
+        if not commit_id or commit_id != original.get("commit_id"):
+            errors.append("Git commit changed since the original snapshot")
+        dirty = bool(_git(analysis_root, "status", "--porcelain=v1", "--untracked-files=all", allow_failure=True))
+        if dirty != original.get("dirty"):
+            errors.append("Git dirty state changed since the original snapshot")
+    elif original.get("kind") != "non-git":
+        errors.append("snapshot kind: expected git or non-git")
+    return errors
+
+
+def choose_output_path(target: Path, now: datetime) -> Path:
+    """Choose a collision-free generated path or validate one user-named path."""
+    candidate = Path(target).expanduser().resolve()
+    if candidate.is_dir():
+        base = f"feature-map-{now.strftime('%Y%m%d-%H%M')}"
+        output = candidate / f"{base}.md"
+        sequence = 2
+        while output.exists():
+            output = candidate / f"{base}-{sequence:02d}.md"
+            sequence += 1
+        return output
+    if candidate.suffix.lower() != ".md":
+        raise ContractError("output target must be an existing directory or a Markdown file")
+    if not candidate.parent.is_dir():
+        raise ContractError(f"output parent does not exist: {candidate.parent}")
+    if candidate.exists():
+        raise ContractError(f"user-named output file already exists: {candidate}")
+    return candidate
+
+
+def _resolved_cleanup_directory(path: Path, label: str) -> Path:
+    raw = str(path)
+    if any(character in raw for character in "*?[]{}"):
+        raise ContractError(f"{label} must not contain a glob")
+    try:
+        resolved = Path(path).expanduser().resolve(strict=True)
+    except OSError as exc:
+        raise ContractError(f"{label} must resolve to an existing directory: {exc}") from exc
+    if not resolved.is_dir():
+        raise ContractError(f"{label} must resolve to an existing directory")
+    if resolved == Path(resolved.anchor):
+        raise ContractError(f"{label} must not be a drive or filesystem root")
+    return resolved
+
+
+def validate_cleanup_targets(
+    session_root: Path, remote_root: Path | None, output_path: Path
+) -> list[str]:
+    """Return only exact cleanup roots proven disjoint from persistent output."""
+    output_raw = str(output_path)
+    if any(character in output_raw for character in "*?[]{}"):
+        raise ContractError("output_path must not contain a glob")
+    output = Path(output_path).expanduser().resolve()
+    if output.suffix.lower() != ".md" or not output.parent.is_dir():
+        raise ContractError("output_path must be a Markdown path with an existing parent")
+    targets = [_resolved_cleanup_directory(session_root, "session_root")]
+    if remote_root is not None:
+        targets.append(_resolved_cleanup_directory(remote_root, "remote_root"))
+        if not _is_managed_clone(targets[-1]):
+            raise ContractError("remote_root must be inside a managed temporary clone root")
+    for target in targets:
+        if output == target or _is_within(output, target):
+            raise ContractError("cleanup target equals or contains output_path")
+        if (target / ".git").exists() and remote_root is None:
+            raise ContractError("session_root must not be a workspace root")
+    if len(targets) == 2 and (
+        targets[0] == targets[1]
+        or _is_within(targets[0], targets[1])
+        or _is_within(targets[1], targets[0])
+    ):
+        raise ContractError("cleanup targets must be exact disjoint roots")
+    return [str(target) for target in targets]
+
+
+def _render_context_errors(
+    snapshot: Mapping[str, Any], graph: Mapping[str, Any], session: Mapping[str, Any]
+) -> list[str]:
+    errors: list[str] = []
+    if snapshot.get("snapshot_id") != session.get("snapshot_id"):
+        errors.append("snapshot_id does not match session")
+    metadata = graph.get("metadata")
+    if not isinstance(metadata, Mapping):
+        errors.append("graph metadata is missing")
+    else:
+        if metadata.get("session_id") != session.get("session_id"):
+            errors.append("graph session_id does not match session")
+        if metadata.get("snapshot_id") != snapshot.get("snapshot_id"):
+            errors.append("graph snapshot_id does not match snapshot")
+    errors.extend(validate_graph(graph, session))
+    return errors
+
+
+def _markdown_bytes_digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _linted_artifact(
+    session: Mapping[str, Any], snapshot: Mapping[str, Any], graph: Mapping[str, Any], path: Path
+) -> Mapping[str, Any] | None:
+    registry = session.get("artifact_registry")
+    artifact = registry.get("linted-output") if isinstance(registry, Mapping) else None
+    metadata = graph.get("metadata") if isinstance(graph.get("metadata"), Mapping) else {}
+    if not isinstance(artifact, Mapping):
+        return None
+    expected = {
+        "artifact_type": "linted_output",
+        "status": "LINTED",
+        "session_id": session.get("session_id"),
+        "snapshot_id": snapshot.get("snapshot_id"),
+        "artifact_revision": session.get("artifact_revision"),
+        "graph_artifact_revision": metadata.get("artifact_revision"),
+        "markdown_path": str(path.resolve()),
+        "output_path": str(Path(str(snapshot.get("output_path"))).resolve()),
+    }
+    if all(artifact.get(field) == value for field, value in expected.items()):
+        return artifact
+    return None
+
+
+def _publish_linted_bytes(draft: Path, output_path: Path, expected_digest: str) -> None:
+    output = output_path.resolve()
+    if output.exists():
+        raise ContractError(f"output path collision: {output}")
+    if not output.parent.is_dir():
+        raise ContractError(f"output parent does not exist: {output.parent}")
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=output.parent, prefix=f".{output.name}.", suffix=".tmp"
+    )
+    temporary = Path(temporary_name)
+    try:
+        with draft.open("rb") as source, os.fdopen(descriptor, "wb") as destination:
+            descriptor = -1
+            shutil.copyfileobj(source, destination)
+            destination.flush()
+            os.fsync(destination.fileno())
+        copied = temporary.read_bytes()
+        if _markdown_bytes_digest(copied) != expected_digest:
+            raise ContractError("temporary Markdown copy failed digest verification")
+        os.replace(temporary, output)
+    except OSError as exc:
+        raise ContractError(f"cannot publish Markdown atomically: {exc}") from exc
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def _preflight_json_arguments(args: argparse.Namespace) -> None:
     for name in ("request", "snapshot", "event", "cause", "packet", "graph"):
         value = getattr(args, name, None)
@@ -5790,6 +6449,150 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "command": args.command,
                         "status": "PASS",
                         "artifact_revision": graph_payload["metadata"]["artifact_revision"],
+                    },
+                    sort_keys=True,
+                )
+            )
+            return SUCCESS
+        if args.command == "render":
+            snapshot_payload = load_json(args.snapshot)
+            graph_payload = load_json(args.graph)
+            with session_lock(args.session_root):
+                session_payload = load_session(args.session_root)
+                context_errors = _render_context_errors(
+                    snapshot_payload, graph_payload, session_payload
+                )
+                if context_errors:
+                    raise ContractError("; ".join(context_errors))
+                if Path(str(snapshot_payload.get("session_root"))).resolve() != args.session_root.resolve():
+                    raise ContractError("snapshot session_root does not match command session_root")
+                _validate_internal_output(args.draft, snapshot_payload)
+                analysis_root = Path(str(snapshot_payload.get("analysis_root"))).resolve()
+                output_path = Path(str(snapshot_payload.get("output_path"))).resolve()
+                remote_root = analysis_root if snapshot_payload.get("kind") == "git" else None
+                validate_cleanup_targets(args.session_root, remote_root, output_path)
+                if args.publish:
+                    artifact = _linted_artifact(
+                        session_payload, snapshot_payload, graph_payload, args.draft
+                    )
+                    if artifact is None:
+                        raise PrerequisiteError(
+                            "publish requires the exact current linted Markdown digest"
+                        )
+                    try:
+                        draft_bytes = args.draft.read_bytes()
+                    except OSError as exc:
+                        raise PrerequisiteError(f"cannot read linted Markdown draft: {exc}") from exc
+                    digest = _markdown_bytes_digest(draft_bytes)
+                    if digest != artifact.get("markdown_digest"):
+                        raise PrerequisiteError(
+                            "publish requires the exact current linted Markdown digest"
+                        )
+                    stability_errors = verify_stable_snapshot(
+                        snapshot_payload, analysis_root
+                    )
+                    if stability_errors:
+                        raise SnapshotDriftError("; ".join(stability_errors))
+                    _publish_linted_bytes(args.draft, output_path, digest)
+                    _touch_session(session_payload)
+                    mutable_artifact = session_payload["artifact_registry"]["linted-output"]
+                    mutable_artifact["status"] = "PUBLISHED_ATOMIC"
+                    mutable_artifact["artifact_revision"] = session_payload[
+                        "artifact_revision"
+                    ]
+                    mutable_artifact["published_at"] = _utc_now()
+                    append_checkpoint(args.session_root, session_payload)
+                    save_session(args.session_root, session_payload)
+                    print(
+                        json.dumps(
+                            {
+                                "command": args.command,
+                                "status": "PASS",
+                                "output": str(output_path),
+                                "markdown_digest": digest,
+                                "published": True,
+                            },
+                            sort_keys=True,
+                        )
+                    )
+                    return SUCCESS
+                stability_errors = verify_stable_snapshot(snapshot_payload, analysis_root)
+                if stability_errors:
+                    raise SnapshotDriftError("; ".join(stability_errors))
+                rendered = render_markdown(snapshot_payload, graph_payload)
+                atomic_write_text(args.draft, rendered)
+            print(
+                json.dumps(
+                    {
+                        "command": args.command,
+                        "status": "PASS",
+                        "draft": str(args.draft.resolve()),
+                        "markdown_digest": _markdown_bytes_digest(
+                            args.draft.read_bytes()
+                        ),
+                        "published": False,
+                    },
+                    sort_keys=True,
+                )
+            )
+            return SUCCESS
+        if args.command == "lint":
+            snapshot_payload = load_json(args.snapshot)
+            graph_payload = load_json(args.graph)
+            with session_lock(args.session_root):
+                session_payload = load_session(args.session_root)
+                context_errors = _render_context_errors(
+                    snapshot_payload, graph_payload, session_payload
+                )
+                if context_errors:
+                    raise ContractError("; ".join(context_errors))
+                if Path(str(snapshot_payload.get("session_root"))).resolve() != args.session_root.resolve():
+                    raise ContractError("snapshot session_root does not match command session_root")
+                _validate_internal_output(args.markdown, snapshot_payload)
+                analysis_root = Path(str(snapshot_payload.get("analysis_root"))).resolve()
+                output_path = Path(str(snapshot_payload.get("output_path"))).resolve()
+                remote_root = analysis_root if snapshot_payload.get("kind") == "git" else None
+                validate_cleanup_targets(args.session_root, remote_root, output_path)
+                stability_errors = verify_stable_snapshot(snapshot_payload, analysis_root)
+                if stability_errors:
+                    raise SnapshotDriftError("; ".join(stability_errors))
+                try:
+                    markdown_bytes = args.markdown.read_bytes()
+                    markdown_text = markdown_bytes.decode("utf-8")
+                except (OSError, UnicodeError) as exc:
+                    raise ContractError(f"cannot read Markdown draft: {exc}") from exc
+                lint_errors = lint_markdown(
+                    markdown_text, snapshot_payload, graph_payload
+                )
+                if lint_errors:
+                    raise ContractError("; ".join(lint_errors))
+                _touch_session(session_payload)
+                metadata = graph_payload["metadata"]
+                session_payload["artifact_registry"]["linted-output"] = {
+                    "artifact_id": "linted-output",
+                    "artifact_type": "linted_output",
+                    "status": "LINTED",
+                    "session_id": session_payload["session_id"],
+                    "snapshot_id": snapshot_payload["snapshot_id"],
+                    "artifact_revision": session_payload["artifact_revision"],
+                    "graph_artifact_revision": metadata["artifact_revision"],
+                    "markdown_path": str(args.markdown.resolve()),
+                    "markdown_digest": _markdown_bytes_digest(markdown_bytes),
+                    "output_path": str(output_path),
+                    "decision_dependencies": [],
+                    "task_dependencies": [],
+                    "role_dependencies": [],
+                    "linted_at": _utc_now(),
+                }
+                append_checkpoint(args.session_root, session_payload)
+                save_session(args.session_root, session_payload)
+            print(
+                json.dumps(
+                    {
+                        "command": args.command,
+                        "status": "PASS",
+                        "markdown": str(args.markdown.resolve()),
+                        "markdown_digest": _markdown_bytes_digest(markdown_bytes),
                     },
                     sort_keys=True,
                 )
