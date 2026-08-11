@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import re
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -31,6 +33,7 @@ OUTPUT_CONTRACT_PATH = (
     ROOT / "skills" / "feature-map" / "references" / "output-contract.md"
 )
 TOOL_PATH = ROOT / "skills" / "feature-map" / "scripts" / "feature_map_tool.py"
+TOOL_CONTRACT_PATH = ROOT / "tmp_py" / "tmp_20260810_feature_map_tool_contract.py"
 SESSION_SCHEMA_PATH = ROOT / "skills" / "feature-map" / "scripts" / "session.schema.json"
 GRAPH_SCHEMA_PATH = ROOT / "skills" / "feature-map" / "scripts" / "feature_graph.schema.json"
 
@@ -1064,6 +1067,26 @@ class OutputContract(ReferenceContractMixin, unittest.TestCase):
 
 
 class FeatureMapExecutableReferenceAlignmentContract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "feature_map_tool_contract", TOOL_CONTRACT_PATH
+        )
+        if spec is None or spec.loader is None:
+            raise AssertionError(f"cannot import tool contract: {TOOL_CONTRACT_PATH}")
+        cls.tool_contract = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.tool_contract)
+        cls.tool = cls.tool_contract.load_tool()
+
+    def render_alignment_graph(self) -> str:
+        graph, session = self.tool_contract.output_alignment_graph_and_session()
+        self.assertEqual(self.tool.validate_graph(graph, session), [])
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fixture = self.tool_contract.RenderLintCleanupContract()
+            fixture.tool = self.tool
+            snapshot = fixture.snapshot(Path(temp_dir))
+            return self.tool.render_markdown(snapshot, graph)
+
     def test_reference_field_lists_match_current_runtime_and_schemas(self) -> None:
         session_schema = read_json_object(SESSION_SCHEMA_PATH)
         session_defs = session_schema["$defs"]
@@ -1128,6 +1151,66 @@ class FeatureMapExecutableReferenceAlignmentContract(unittest.TestCase):
             EXPECTED_OUTPUT_SECTIONS,
             tuple(read_python_constant(TOOL_PATH, "MARKDOWN_SECTION_TITLES")),
         )
+
+    def test_role_rows_compose_validated_responsibilities_and_evidence_refs(self) -> None:
+        text = self.render_alignment_graph()
+        section = text.split("## Role and permission map", 1)[1].split(
+            "## Product-surface map", 1
+        )[0]
+        role = next(
+            line for line in section.splitlines() if line.startswith("| role-operator |")
+        )
+        self.assertIn("Review reports", role)
+        self.assertIn("evidence-1", role)
+
+    def test_surface_rows_account_for_each_primary_container_once(self) -> None:
+        text = self.render_alignment_graph()
+        section = text.split("### Domain-by-surface coverage", 1)[1].split(
+            "### Surface outcome counts", 1
+        )[0]
+        self.assertIn(
+            "| Domain | Surface type | Surface IDs | Current feature IDs | "
+            "Non-current feature IDs | Isolated item IDs |",
+            section,
+        )
+        rows = {
+            cells[1]: cells
+            for line in section.splitlines()
+            if line.startswith("| reporting |")
+            for cells in ([cell.strip() for cell in line.strip("|").split("|")],)
+        }
+        self.assertEqual(rows["web"][3], "feature-1")
+        self.assertEqual(rows["cli"][4], "feature-retired")
+        self.assertEqual(rows["job"][5], "isolated-1")
+        for primary_id in ("feature-1", "feature-retired", "isolated-1"):
+            self.assertEqual(section.count(primary_id), 1)
+
+    def test_external_rows_compose_authorization_binding_not_human_review(self) -> None:
+        text = self.render_alignment_graph()
+        scope = text.split("## Scope and boundaries", 1)[1].split(
+            "## Method and evidence rules", 1
+        )[0]
+        external_scope = next(
+            line
+            for line in scope.splitlines()
+            if line.startswith("| External-source decisions |")
+        )
+        evidence = text.split("## Evidence index", 1)[1]
+        external_evidence = next(
+            line
+            for line in evidence.splitlines()
+            if line.startswith("| evidence-external |")
+        )
+        for value in (
+            "decision-external",
+            "task-1",
+            "read-external-source",
+            "external/source",
+        ):
+            self.assertIn(value, external_scope)
+            self.assertIn(value, external_evidence)
+        self.assertNotIn("review-human", external_scope)
+        self.assertEqual(evidence.count("| evidence-external |"), 1)
 
 
 class FeatureMapReferenceQualityContract(unittest.TestCase):

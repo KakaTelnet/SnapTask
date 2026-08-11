@@ -584,6 +584,162 @@ def packet_graph_graph() -> dict[str, object]:
     return graph
 
 
+def output_alignment_graph_and_session() -> tuple[dict[str, object], dict[str, object]]:
+    """Build one valid graph that exercises every Task 11 output container and binding."""
+    graph = PacketGraphHardeningRound2Contract().isolated_graph()
+    session = packet_graph_session(status="ACCEPTED")
+
+    non_current = copy.deepcopy(packet_graph_feature())
+    non_current.update(
+        {
+            "feature_id": "feature-retired",
+            "name": "Retired report export",
+            "surfaces": ["surface-cli"],
+            "state": "Disabled or deprecated",
+            "current_behavior": "No supported registration enables the retired export.",
+            "intent_delta": "retired implementation",
+            "production_reachability": {
+                "status": "UNREACHABLE",
+                "evidence_refs": ["evidence-1"],
+                "dynamic": False,
+            },
+            "dead_code_assessment": {
+                "outcome": "NOT_DEAD",
+                "checks": graph["isolated_evidence"][0]["dead_code_assessment"]["checks"],
+            },
+            "interactions": [],
+            "evidence_groups": [],
+            "contrary_evidence_refs": ["evidence-external"],
+            "coverage_refs": ["item-non-current"],
+        }
+    )
+    graph["non_current_functions"] = [non_current]
+    graph["surfaces"].extend(
+        [
+            {
+                "surface_id": "surface-cli",
+                "surface_type": "cli",
+                "name": "Retired report command",
+                "terminal_classification": "NON_CURRENT_FUNCTION",
+                "terminal_refs": ["feature-retired"],
+            },
+            {
+                "surface_id": "surface-worker",
+                "surface_type": "job",
+                "name": "Disconnected report worker",
+                "terminal_classification": "ISOLATED_EVIDENCE",
+                "terminal_refs": ["isolated-1"],
+            },
+        ]
+    )
+    graph["investigation_items"].append(
+        {
+            "item_id": "item-non-current",
+            "item_type": "product-surface",
+            "owner_task_id": "task-1",
+            "terminal_classification": "DEPRECATED",
+            "primary_container": "NON_CURRENT_FUNCTION",
+            "primary_id": "feature-retired",
+        }
+    )
+    session["task_registry"]["task-1"]["assigned_investigation_item_ids"] = [
+        "item-1",
+        "item-non-current",
+        "item-isolated",
+    ]
+
+    evidence = graph["canonical_evidence"][0]
+    evidence["claim_ids"].extend(
+        [
+            "feature-retired",
+            "feature-retired:reachability",
+            "surface-discovery:surface-cli",
+            "surface-discovery:surface-worker",
+            *[
+                f"feature-retired:chain:{stage['stage']}"
+                for stage in non_current["chain_coverage"]
+            ],
+        ]
+    )
+    graph["canonical_evidence"].append(
+        {
+            "evidence_id": "evidence-external",
+            "snapshot_id": "snapshot-1",
+            "path": "src/external-lead.md",
+            "symbol": "ExternalReportContract",
+            "line_start": 4,
+            "line_end": 12,
+            "evidence_type": "product-document",
+            "claim_ids": ["feature-retired:contrary"],
+            "external_source": True,
+            "external_access_decision_id": "decision-external",
+            "external_task_id": "task-1",
+            "external_action": "read-external-source",
+            "external_target": "external/source",
+        }
+    )
+    graph["human_review_requests"] = [
+        {
+            "review_id": "review-human",
+            "status": "PENDING",
+            "blocking": False,
+            "question": "Confirm the retired workflow terminology.",
+            "affected_claim_ids": ["feature-1"],
+        }
+    ]
+
+    discovery = {
+        "discovered_surface_ids": ["surface-web", "surface-cli", "surface-worker"],
+        "discovery_evidence_refs": ["evidence-1"],
+    }
+    inventory = session["artifact_registry"]["inventory-1"]
+    inventory.update(discovery)
+    inventory["digest"] = hashlib.sha256(
+        json.dumps(discovery, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    surface_counts = {
+        surface_type: {
+            field: int(field in {"discovered", "scanned", outcome})
+            for field in (
+                "discovered",
+                "scanned",
+                "mapped",
+                "isolated",
+                "excluded",
+                "blocked",
+                "unresolved",
+            )
+        }
+        for surface_type, outcome in (("web", "mapped"), ("cli", "mapped"), ("job", "isolated"))
+    }
+    graph["coverage"].update(
+        {
+            "primary_container_counts": {
+                "current": 1,
+                "non_current": 1,
+                "isolated": 1,
+                "total": 3,
+            },
+            "feature_count": 2,
+            "evidence_count": 2,
+            "surface_counts": surface_counts,
+            "discovered_surface_ids": discovery["discovered_surface_ids"],
+            "discovery_source_refs": [
+                {
+                    "source_type": "SESSION_INVENTORY",
+                    "source_id": "inventory-1",
+                    "session_id": "session-1",
+                    "snapshot_id": "snapshot-1",
+                    "artifact_revision": 0,
+                    "digest": inventory["digest"],
+                    "evidence_refs": ["evidence-1"],
+                }
+            ],
+        }
+    )
+    return graph, session
+
+
 class CliSchemaContract(unittest.TestCase):
     maxDiff = None
 
@@ -4421,6 +4577,108 @@ class RenderLintCleanupContract(unittest.TestCase):
             self.assertIn("Private route behavior remains unknown.", text)
             evidence_section = text.split("## Evidence index", 1)[1]
             self.assertEqual(evidence_section.count("evidence-1"), 1)
+
+    def test_Task11Output_role_catalog_renders_responsibilities_and_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            graph, session = output_alignment_graph_and_session()
+            self.assertEqual(self.tool.validate_graph(graph, session), [])
+            text = self.tool.render_markdown(self.snapshot(Path(temp_dir)), graph)
+
+        role_section = text.split("## Role and permission map", 1)[1].split(
+            "## Product-surface map", 1
+        )[0]
+        self.assertIn(
+            "| Role ID | Name | Actor type | Responsibilities | Goals | Permissions | "
+            "Data scope | Domains | Current common features | Current distinct features | "
+            "Evidence references | Placeholder | Investigation status |",
+            role_section,
+        )
+        role_row = next(
+            line for line in role_section.splitlines() if line.startswith("| role-operator |")
+        )
+        self.assertIn("Review reports", role_row)
+        self.assertIn("evidence-1", role_row)
+
+    def test_Task11Output_domain_surface_index_covers_all_three_primary_containers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            graph, session = output_alignment_graph_and_session()
+            self.assertEqual(self.tool.validate_graph(graph, session), [])
+            text = self.tool.render_markdown(self.snapshot(Path(temp_dir)), graph)
+
+        index = text.split("### Domain-by-surface coverage", 1)[1].split(
+            "### Surface outcome counts", 1
+        )[0]
+        self.assertIn(
+            "| Domain | Surface type | Surface IDs | Current feature IDs | "
+            "Non-current feature IDs | Isolated item IDs |",
+            index,
+        )
+        rows = {
+            cells[1]: cells
+            for line in index.splitlines()
+            if line.startswith("| reporting |")
+            for cells in ([cell.strip() for cell in line.strip("|").split("|")],)
+        }
+        self.assertEqual(rows["web"][3], "feature-1")
+        self.assertEqual(rows["cli"][4], "feature-retired")
+        self.assertEqual(rows["job"][5], "isolated-1")
+        self.assertEqual(index.count("feature-1"), 1)
+        self.assertEqual(index.count("feature-retired"), 1)
+        self.assertEqual(index.count("isolated-1"), 1)
+        self.assertNotIn("Formats a retired report payload.", index)
+
+    def test_Task11Output_scope_uses_external_authorization_not_human_review(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            graph, session = output_alignment_graph_and_session()
+            self.assertEqual(self.tool.validate_graph(graph, session), [])
+            text = self.tool.render_markdown(self.snapshot(Path(temp_dir)), graph)
+
+        scope = text.split("## Scope and boundaries", 1)[1].split(
+            "## Method and evidence rules", 1
+        )[0]
+        external_row = next(
+            line for line in scope.splitlines() if line.startswith("| External-source decisions |")
+        )
+        for value in (
+            "decision-external",
+            "task-1",
+            "read-external-source",
+            "external/source",
+        ):
+            self.assertIn(value, external_row)
+        self.assertNotIn("review-human", external_row)
+        review_section = text.split("### Human-review requests", 1)[1].split(
+            "## Coverage report", 1
+        )[0]
+        self.assertIn("review-human", review_section)
+
+    def test_Task11Output_evidence_index_renders_external_binding_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            graph, session = output_alignment_graph_and_session()
+            self.assertEqual(self.tool.validate_graph(graph, session), [])
+            text = self.tool.render_markdown(self.snapshot(Path(temp_dir)), graph)
+
+        evidence = text.split("## Evidence index", 1)[1]
+        self.assertIn(
+            "| Evidence ID | Evidence-base-relative path | Symbol or location | Lines | "
+            "Evidence type | Associated claim IDs | External source | External decision ID | "
+            "External task ID | External action | External target |",
+            evidence,
+        )
+        external_rows = [
+            line
+            for line in evidence.splitlines()
+            if line.startswith("| evidence-external |")
+        ]
+        self.assertEqual(len(external_rows), 1)
+        for value in (
+            "Yes",
+            "decision-external",
+            "task-1",
+            "read-external-source",
+            "external/source",
+        ):
+            self.assertIn(value, external_rows[0])
 
     def test_RenderLintCleanup_render_uses_git_commit_or_non_git_newest_file_identity(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -5450,6 +5450,22 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
     items = [item for item in graph.get("investigation_items", []) if isinstance(item, Mapping)]
     evidence = [item for item in graph.get("canonical_evidence", []) if isinstance(item, Mapping)]
     packets = [item for item in graph.get("accepted_packets", []) if isinstance(item, Mapping)]
+    external_bindings = sorted(
+        {
+            (
+                str(reference.get("external_access_decision_id")),
+                str(reference.get("external_task_id")),
+                str(reference.get("external_action")),
+                str(reference.get("external_target")),
+            )
+            for reference in evidence
+            if reference.get("external_source") is True
+        }
+    )
+    external_authorizations = [
+        {"decision_id": decision, "task_id": task, "action": action, "target": target}
+        for decision, task, action, target in external_bindings
+    ]
     all_features = [*current_features, *non_current]
     state_counts = {state: sum(feature.get("state") == state for feature in all_features) for state in sorted(FEATURE_STATES)}
     confidence_counts = {
@@ -5514,7 +5530,7 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
         ("Explicit exclusions", snapshot.get("exclusions")),
         ("Default output exclusion", "feature-map*.md"),
         ("Blocked investigation items", [item.get("item_id") for item in items if item.get("terminal_classification") == "BLOCKED"]),
-        ("External-source decisions", [review.get("review_id") for review in graph.get("human_review_requests", []) if isinstance(review, Mapping)]),
+        ("External-source decisions", external_authorizations),
     )
     lines.extend(_markdown_table(("Boundary", "Validated value"), scope_rows))
     lines.append("")
@@ -5571,12 +5587,14 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
             role.get("role_id"),
             role.get("name"),
             role.get("actor_type"),
+            role.get("responsibilities"),
             role.get("goals"),
             role.get("permissions"),
             role.get("data_scope"),
             role.get("accessible_domains"),
             role.get("common_features"),
             role.get("distinct_features"),
+            role.get("evidence_refs"),
             role.get("placeholder"),
             role.get("investigation_status"),
         )
@@ -5585,9 +5603,9 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
     lines.extend(
         _markdown_table(
             (
-                "Role ID", "Name", "Actor type", "Goals", "Permissions", "Data scope",
-                "Domains", "Current common features", "Current distinct features", "Placeholder",
-                "Investigation status",
+                "Role ID", "Name", "Actor type", "Responsibilities", "Goals", "Permissions", "Data scope",
+                "Domains", "Current common features", "Current distinct features", "Evidence references",
+                "Placeholder", "Investigation status",
             ),
             role_rows,
         )
@@ -5819,20 +5837,76 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
     surface_by_id = {
         str(surface.get("surface_id")): surface for surface in surfaces
     }
+    current_by_id = {
+        str(feature.get("feature_id")): feature for feature in current_features
+    }
+    non_current_by_id = {
+        str(feature.get("feature_id")): feature for feature in non_current
+    }
+    isolated_by_id = {
+        str(item.get("item_id")): item for item in isolated
+    }
+    role_domains = {
+        str(role.get("role_id")): [str(domain) for domain in role.get("accessible_domains", [])]
+        for role in roles
+    }
     domain_surface_index: dict[tuple[str, str], dict[str, list[str]]] = {}
-    for feature in all_features:
-        domain = str(feature.get("domain"))
-        for surface_id in feature.get("surfaces", []):
-            surface = surface_by_id.get(str(surface_id), {})
-            key = (domain, str(surface.get("surface_type", "unknown")))
-            indexed = domain_surface_index.setdefault(key, {"surfaces": [], "features": []})
-            indexed["surfaces"].append(str(surface_id))
-            indexed["features"].append(str(feature.get("feature_id")))
+    for surface_id, surface in surface_by_id.items():
+        terminal = surface.get("terminal_classification")
+        for terminal_ref in surface.get("terminal_refs", []):
+            reference_id = str(terminal_ref)
+            domains_for_reference: list[str] = []
+            container_key: str | None = None
+            if terminal == "CURRENT_FEATURE" and reference_id in current_by_id:
+                domains_for_reference = [str(current_by_id[reference_id].get("domain"))]
+                container_key = "current"
+            elif terminal == "NON_CURRENT_FUNCTION" and reference_id in non_current_by_id:
+                domains_for_reference = [str(non_current_by_id[reference_id].get("domain"))]
+                container_key = "non_current"
+            elif terminal == "ISOLATED_EVIDENCE" and reference_id in isolated_by_id:
+                isolated_item = isolated_by_id[reference_id]
+                domains_for_reference = sorted(
+                    {
+                        domain
+                        for role_id in isolated_item.get("role_ids", [])
+                        for domain in role_domains.get(str(role_id), [])
+                    }
+                ) or ["Not applicable"]
+                container_key = "isolated"
+            if container_key is None:
+                continue
+            for domain in domains_for_reference:
+                key = (domain, str(surface.get("surface_type", "unknown")))
+                indexed = domain_surface_index.setdefault(
+                    key,
+                    {
+                        "surfaces": [],
+                        "current": [],
+                        "non_current": [],
+                        "isolated": [],
+                    },
+                )
+                indexed["surfaces"].append(surface_id)
+                indexed[container_key].append(reference_id)
     lines.extend(
         _markdown_table(
-            ("Domain", "Surface type", "Surface IDs", "Feature IDs"),
+            (
+                "Domain",
+                "Surface type",
+                "Surface IDs",
+                "Current feature IDs",
+                "Non-current feature IDs",
+                "Isolated item IDs",
+            ),
             [
-                (domain, surface_type, sorted(set(values["surfaces"])), sorted(set(values["features"])))
+                (
+                    domain,
+                    surface_type,
+                    sorted(set(values["surfaces"])),
+                    sorted(set(values["current"])),
+                    sorted(set(values["non_current"])),
+                    sorted(set(values["isolated"])),
+                )
                 for (domain, surface_type), values in sorted(domain_surface_index.items())
             ],
         )
@@ -6067,10 +6141,32 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
             ),
             reference.get("evidence_type"),
             reference.get("claim_ids"),
+            reference.get("external_source", False),
+            reference.get("external_access_decision_id"),
+            reference.get("external_task_id"),
+            reference.get("external_action"),
+            reference.get("external_target"),
         )
         for reference in sorted(evidence, key=lambda item: str(item.get("evidence_id")))
     ]
-    lines.extend(_markdown_table(("Evidence ID", "Evidence-base-relative path", "Symbol or location", "Lines", "Evidence type", "Associated claim IDs"), evidence_rows))
+    lines.extend(
+        _markdown_table(
+            (
+                "Evidence ID",
+                "Evidence-base-relative path",
+                "Symbol or location",
+                "Lines",
+                "Evidence type",
+                "Associated claim IDs",
+                "External source",
+                "External decision ID",
+                "External task ID",
+                "External action",
+                "External target",
+            ),
+            evidence_rows,
+        )
+    )
     return "\n".join(lines).rstrip() + "\n"
 
 
