@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import hashlib
 import json
@@ -2634,7 +2635,7 @@ class SessionHardeningRound1Contract(unittest.TestCase):
             self.assertEqual(list(project.iterdir()), [marker])
             self.assertEqual(
                 {path.name for path in session_root.iterdir()},
-                {"session.json", "checkpoint.jsonl"},
+                {"session.json", "checkpoint.jsonl", ".feature-map-session-owner.json"},
             )
 
             with self.assertRaises(self.tool.ContractError):
@@ -4147,7 +4148,25 @@ class RenderLintCleanupContract(unittest.TestCase):
         snapshot = self.snapshot(root)
         session_root = Path(str(snapshot["session_root"]))
         graph = packet_graph_graph()
+        initialized = self.tool.init_session(
+            {
+                "source_kind": "local",
+                "project_source": snapshot["project_source"],
+                "analysis_root": snapshot["analysis_root"],
+                "evidence_base": snapshot["evidence_base"],
+                "output_path": snapshot["output_path"],
+                "output_language": "English",
+                "requested_ref": None,
+            },
+            session_root,
+        )
         session = packet_graph_session(status="ACCEPTED")
+        session["session_id"] = initialized["session_id"]
+        session["focus_lock"] = initialized["focus_lock"]
+        session["task_registry"]["task-1"]["session_id"] = initialized["session_id"]
+        session["artifact_registry"]["inventory-1"]["session_id"] = initialized["session_id"]
+        graph["metadata"]["session_id"] = initialized["session_id"]
+        graph["coverage"]["discovery_source_refs"][0]["session_id"] = initialized["session_id"]
         session["current_phase"] = "RENDER"
         self.tool.save_session(session_root, session)
         snapshot_path = session_root / "snapshot.json"
@@ -4156,6 +4175,28 @@ class RenderLintCleanupContract(unittest.TestCase):
         self.tool.atomic_write_json(snapshot_path, snapshot)
         self.tool.atomic_write_json(graph_path, graph)
         return snapshot, graph, snapshot_path, graph_path, draft_path
+
+    def bind_accepted_packet(
+        self, graph: dict[str, object], packet: dict[str, object]
+    ) -> dict[str, object]:
+        session = packet_graph_session(status="ACCEPTED")
+        packet_digest = hashlib.sha256(
+            json.dumps(
+                packet,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        session["task_registry"]["task-1"].update(
+            {
+                "accepted_packet_id": packet["packet_id"],
+                "accepted_packet_digest": packet_digest,
+                "accepted_packet_artifact_revision": packet["artifact_revision"],
+            }
+        )
+        graph["accepted_packets"] = [packet]
+        return session
 
     def test_RenderLintCleanup_render_has_all_sections_indexes_details_counts_and_one_evidence_record(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -4218,6 +4259,189 @@ class RenderLintCleanupContract(unittest.TestCase):
             self.assertIn("a" * 40, git)
             self.assertNotIn("Newest file paths", git)
 
+    def test_RenderCompleteness_detailed_feature_fields_render_independent_validated_values(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = self.snapshot(root)
+            graph = packet_graph_graph()
+            feature = graph["current_features"][0]
+            feature["availability_conditions"] = [
+                {
+                    "dimension": "feature flag",
+                    "condition": "reports-enabled",
+                    "supported": True,
+                    "evidence_refs": ["evidence-1"],
+                }
+            ]
+            feature["interactions"][0]["independent_claims"] = ["report filter input"]
+            feature["interactions"][0]["evidence_refs"] = ["evidence-1"]
+            graph["canonical_evidence"][0]["claim_ids"].append(
+                "feature-1:availability:0"
+            )
+            feature["data_state_effects"] = ["read-only report query"]
+            feature["unknowns"] = ["unknown-permission-branch"]
+            feature["chain_coverage"][2]["rationale"] = "A report ID triggers loading after flag evaluation."
+            feature["chain_coverage"][3]["rationale"] = "The operator requires report:read permission."
+            feature["chain_coverage"][6]["rationale"] = "Permission denial returns a 403 boundary result."
+            packet = packet_graph_packet()
+            packet["candidate_functions"] = [{"feature_id": "feature-1"}]
+            packet["excluded_hypotheses"] = ["candidate-excluded-by-registration-search"]
+            session = self.bind_accepted_packet(graph, packet)
+            self.assertEqual(self.tool.validate_graph(graph, session), [])
+
+            text = self.tool.render_markdown(snapshot, graph)
+            detail = text.split("## Detailed feature map", 1)[1].split(
+                "## Cross-cutting product functions", 1
+            )[0]
+
+            expected_labels = (
+                "Entries and channels",
+                "Trigger and preconditions",
+                "Inputs",
+                "Outputs and observable results",
+                "Normal flow",
+                "Branches, failures, and boundaries",
+                "Page interaction",
+                "Permissions and business rules",
+                "Role and channel differences",
+                "Related and dependent functions",
+                "Implementation, test, contract, and product evidence",
+                "Contrary evidence and conflicts",
+                "Rejected hypotheses",
+                "Residual unknowns",
+            )
+            for label in expected_labels:
+                with self.subTest(label=label):
+                    self.assertIn(label, detail)
+            for literal in (
+                "reports-enabled",
+                "report filter input",
+                "read-only report query",
+                "Permission denial returns a 403 boundary result.",
+                "report:read",
+                "surface-web",
+                "candidate-excluded-by-registration-search",
+                "unknown-permission-branch",
+            ):
+                with self.subTest(literal=literal):
+                    self.assertIn(literal, detail)
+
+    def test_RenderCompleteness_shared_surface_is_not_inferred_as_a_feature_dependency(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            graph = packet_graph_graph()
+            neighbor = copy.deepcopy(graph["current_features"][0])
+            neighbor["feature_id"] = "feature-billing"
+            neighbor["name"] = "Billing"
+            graph["current_features"].append(neighbor)
+
+            text = self.tool.render_markdown(self.snapshot(root), graph)
+        detail = text.split("### feature-1", 1)[1].split("### feature-billing", 1)[0]
+        dependency_line = next(
+            line
+            for line in detail.splitlines()
+            if line.startswith("- Related and dependent functions:")
+        )
+
+        self.assertNotIn("feature-billing", dependency_line)
+
+    def test_RenderCompleteness_cross_cutting_and_non_functional_sections_index_supported_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = self.snapshot(root)
+            graph = packet_graph_graph()
+            feature = graph["current_features"][0]
+            feature["feature_type"] = "Cross-cutting product function"
+            feature["current_behavior"] = "Authorization applies report:read to every report surface."
+            feature["product_intent"] = "Reports must preserve tenant isolation."
+            feature["intent_delta"] = "tenant-isolation-validation-gap"
+            feature["unknowns"] = ["cross-tenant negative case"]
+
+            text = self.tool.render_markdown(snapshot, graph)
+            cross_cutting = text.split("## Cross-cutting product functions", 1)[1].split(
+                "## Non-functional product characteristics", 1
+            )[0]
+            non_functional = text.split("## Non-functional product characteristics", 1)[1].split(
+                "## Non-current functions and isolated evidence", 1
+            )[0]
+
+            self.assertIn("feature-1", cross_cutting)
+            self.assertIn("Authorization applies report:read", cross_cutting)
+            for label in (
+                "Scope",
+                "Current characteristic",
+                "Documented commitment or intent",
+                "Delta",
+                "State",
+                "Evidence",
+                "Unverified areas",
+            ):
+                self.assertIn(label, non_functional)
+            self.assertIn("tenant-isolation-validation-gap", non_functional)
+            self.assertIn("cross-tenant negative case", non_functional)
+
+    def test_RenderCompleteness_snapshot_investigation_and_coverage_views_are_reconciled(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = self.snapshot(root)
+            graph = packet_graph_graph()
+            packet = packet_graph_packet()
+            packet["excluded_hypotheses"] = ["rejected-route-hypothesis"]
+            packet["referrals"] = [
+                {
+                    "referral_id": "referral-billing",
+                    "path": "neighbor/billing.py",
+                    "observation": "Neighboring billing scope was not opened.",
+                    "classification": "PENDING_MAIN",
+                }
+            ]
+            packet["boundary_observations"] = [
+                {
+                    "observation_id": "boundary-billing",
+                    "path": "neighbor/billing.py",
+                    "referral_id": "referral-billing",
+                }
+            ]
+            packet["coverage"] = {"paths_scanned": ["src/example.py"]}
+            session = self.bind_accepted_packet(graph, packet)
+            self.assertEqual(self.tool.validate_graph(graph, session), [])
+
+            text = self.tool.render_markdown(snapshot, graph)
+            project_snapshot = text.split("## Project snapshot", 1)[1].split(
+                "## Scope and boundaries", 1
+            )[0]
+            investigation = text.split("## Investigation and validation record", 1)[1].split(
+                "## Coverage report", 1
+            )[0]
+            coverage = text.split("## Coverage report", 1)[1].split(
+                "## Evidence index", 1
+            )[0]
+
+            self.assertIn("Stable at analysis start", project_snapshot)
+            self.assertIn("rejected-route-hypothesis", investigation)
+            self.assertIn("Neighboring billing scope was not opened.", investigation)
+            self.assertIn("paths_scanned", investigation)
+            for view in (
+                "Role-by-domain coverage",
+                "Domain-by-surface coverage",
+                "Surface outcome counts",
+                "Investigation-item terminal counts",
+                "Feature outcome counts",
+                "Production reachability and intent deltas",
+                "Chain-stage outcome counts",
+                "Placeholder-role coverage",
+                "Snapshot stability",
+                "Exclusions and project exceptions",
+                "Dynamic-validation coverage",
+                "External-evidence coverage",
+                "Subagent, audit, and review outcomes",
+            ):
+                with self.subTest(view=view):
+                    self.assertIn(view, coverage)
+            for literal in ("role-operator", "reporting", "surface-web", "SUPPORTED", "Implemented"):
+                with self.subTest(literal=literal):
+                    self.assertIn(literal, coverage)
+
     def test_RenderLintCleanup_lint_rejects_sensitive_values_placeholders_and_structural_drift(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -4231,6 +4455,22 @@ class RenderLintCleanupContract(unittest.TestCase):
             self.assertTrue(any("placeholder" in error.lower() for error in self.tool.lint_markdown(placeholder, snapshot, graph)))
             missing_section = clean.replace("## Coverage report", "## Coverage summary", 1)
             self.assertTrue(any("section" in error.lower() for error in self.tool.lint_markdown(missing_section, snapshot, graph)))
+
+    def test_RenderLintCleanup_lint_rejects_raw_provider_tokens_without_bearer_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = self.snapshot(root)
+            graph = packet_graph_graph()
+            clean = self.tool.render_markdown(snapshot, graph)
+            tokens = (
+                "glpat-0123456789abcdefghij",
+                "ghp_0123456789abcdefghijklmnopqrstuv",
+                "github_pat_0123456789abcdefghijklmnopqrstuv",
+            )
+            for token in tokens:
+                with self.subTest(token=token.split("_", 1)[0]):
+                    errors = self.tool.lint_markdown(clean + f"\n{token}\n", snapshot, graph)
+                    self.assertTrue(any("sensitive" in error.lower() for error in errors), errors)
 
     def test_RenderLintCleanup_evidence_ids_with_shared_prefix_are_counted_as_table_cells(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -4278,9 +4518,22 @@ class RenderLintCleanupContract(unittest.TestCase):
             session = root / "session"
             remote = root / "feature-map-remote-contract"
             output = root / "maps" / "feature-map.md"
-            session.mkdir()
-            remote.mkdir()
+            create_git_repository(remote)
+            run_git(remote, "remote", "add", "origin", "https://example.invalid/org/repo.git")
             output.parent.mkdir()
+            self.tool.init_session(
+                {
+                    "source_kind": "git",
+                    "project_source": "https://example.invalid/org/repo.git",
+                    "analysis_root": str(remote),
+                    "evidence_base": str(remote),
+                    "output_path": str(output),
+                    "output_language": "English",
+                    "requested_ref": None,
+                    "temporary_analysis_root": True,
+                },
+                session,
+            )
             self.assertEqual(self.tool.validate_cleanup_targets(session, remote, output), [str(session), str(remote)])
             for unsafe_session, unsafe_remote, unsafe_output in (
                 (root, None, output),
@@ -4298,6 +4551,70 @@ class RenderLintCleanupContract(unittest.TestCase):
             arbitrary_workspace.mkdir()
             with self.assertRaisesRegex(self.tool.ContractError, "managed temporary clone"):
                 self.tool.validate_cleanup_targets(session, arbitrary_workspace, output)
+
+    def test_RenderLintCleanup_cleanup_rejects_disjoint_workspace_without_session_ownership(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            workspace = root / "ordinary-workspace"
+            workspace.mkdir()
+            (workspace / "notes.txt").write_text("user owned\n", encoding="utf-8")
+            output = root / "maps" / "feature-map.md"
+            output.parent.mkdir()
+            with self.assertRaisesRegex(self.tool.ContractError, "session ownership"):
+                self.tool.validate_cleanup_targets(workspace, None, output)
+
+    def test_RenderLintCleanup_cleanup_rejects_spoofed_remote_prefix_without_session_registration(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            project.mkdir()
+            output = root / "maps" / "feature-map.md"
+            output.parent.mkdir()
+            session_root = root / "session"
+            self.tool.init_session(
+                {
+                    "source_kind": "local",
+                    "project_source": str(project),
+                    "output_path": str(output),
+                    "output_language": "English",
+                    "requested_ref": None,
+                },
+                session_root,
+            )
+            spoofed_remote = root / "feature-map-remote-spoofed" / "clone"
+            spoofed_remote.mkdir(parents=True)
+            (spoofed_remote / ".git").mkdir()
+            with self.assertRaisesRegex(self.tool.ContractError, "registered by session"):
+                self.tool.validate_cleanup_targets(session_root, spoofed_remote, output)
+
+    def test_RenderLintCleanup_remote_cleanup_registration_does_not_write_into_analyzed_clone(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            remote = root / "feature-map-remote-owned" / "clone"
+            remote.parent.mkdir()
+            create_git_repository(remote)
+            run_git(remote, "remote", "add", "origin", "https://example.invalid/org/repo.git")
+            output = root / "maps" / "feature-map.md"
+            output.parent.mkdir()
+            session_root = root / "session"
+            self.tool.init_session(
+                {
+                    "source_kind": "git",
+                    "project_source": "https://example.invalid/org/repo.git",
+                    "analysis_root": str(remote),
+                    "evidence_base": str(remote),
+                    "output_path": str(output),
+                    "output_language": "English",
+                    "requested_ref": None,
+                    "temporary_analysis_root": True,
+                },
+                session_root,
+            )
+            self.assertFalse((remote / ".git" / "feature-map-cleanup-owner.json").exists())
+            self.assertEqual(
+                self.tool.validate_cleanup_targets(session_root, remote, output),
+                [str(session_root.resolve()), str(remote.resolve())],
+            )
 
     def test_RenderLintCleanup_render_lint_publish_uses_exact_digest_and_atomic_output(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -4326,6 +4643,27 @@ class RenderLintCleanupContract(unittest.TestCase):
             self.assertEqual(self.tool.main(["lint", *common, "--markdown", str(draft_path)]), 2)
             self.assertEqual(self.tool.main(["render", *common, "--draft", str(draft_path), "--publish"]), 3)
             self.assertEqual(output.read_bytes(), b"preserve me\n")
+
+    def test_RenderLintCleanup_publish_preserves_competing_file_created_after_reservation_check(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            draft = root / "draft.md"
+            output = root / "feature-map.md"
+            draft_bytes = b"# Linted feature map\n"
+            competitor_bytes = b"user-created collision\n"
+            draft.write_bytes(draft_bytes)
+            expected_digest = hashlib.sha256(draft_bytes).hexdigest()
+            real_mkstemp = self.tool.tempfile.mkstemp
+
+            def inject_collision(*args: object, **kwargs: object) -> tuple[int, str]:
+                descriptor, temporary_name = real_mkstemp(*args, **kwargs)
+                output.write_bytes(competitor_bytes)
+                return descriptor, temporary_name
+
+            with mock.patch.object(self.tool.tempfile, "mkstemp", side_effect=inject_collision):
+                with self.assertRaisesRegex(self.tool.ContractError, "reservation"):
+                    self.tool._publish_linted_bytes(draft, output, expected_digest)
+            self.assertEqual(output.read_bytes(), competitor_bytes)
 
     def test_RenderLintCleanup_snapshot_drift_exits_four_before_render_or_publish(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

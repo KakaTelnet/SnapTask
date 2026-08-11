@@ -32,6 +32,7 @@ INVALID_INPUT = 2
 BLOCKED_PREREQUISITE = 3
 SNAPSHOT_DRIFT = 4
 SESSION_LOCK_TIMEOUT_SECONDS = 5.0
+SESSION_CLEANUP_OWNER_FILE = ".feature-map-session-owner.json"
 
 FOCUS_FIELDS = frozenset(
     {
@@ -398,7 +399,10 @@ MARKDOWN_SECTION_TITLES = (
 
 SENSITIVE_MARKDOWN_PATTERNS = (
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", re.IGNORECASE),
-    re.compile(r"\b(?:ghp|github_pat|glpat)-?_[A-Za-z0-9_-]{20,}\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:ghp_[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,})\b",
+        re.IGNORECASE,
+    ),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b", re.IGNORECASE),
     re.compile(r"\b(?:password|passwd|api[_-]?key|secret|token)\s*[:=]\s*[^\s|]{8,}", re.IGNORECASE),
@@ -874,6 +878,9 @@ def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, An
         raise ContractError(f"cannot create session root {root}: {exc}") from exc
     if (root / "session.json").exists():
         raise ContractError(f"session already exists: {root}")
+    existing_entries = {path.name for path in root.iterdir()}
+    if existing_entries.difference({".session.lock"}):
+        raise ContractError("session root must be newly created or empty before ownership registration")
     language = request.get("output_language")
     if language is not None and (not isinstance(language, str) or not language.strip()):
         raise ContractError("output_language must be a non-empty string or null")
@@ -929,6 +936,31 @@ def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, An
     errors = validate_session(session)
     if errors:
         raise ContractError("invalid initialized session: " + "; ".join(errors))
+    owner_token = uuid.uuid4().hex
+    remote_root = Path(str(analysis_root)).resolve() if source_kind == "git" else None
+    ownership = {
+        "schema_version": SCHEMA_VERSION,
+        "session_id": session["session_id"],
+        "session_root": str(root),
+        "remote_root": str(remote_root) if remote_root is not None else None,
+        "remote_identity": None,
+        "owner_token": owner_token,
+        "created_at": created_at,
+    }
+    if remote_root is not None:
+        git_directory = remote_root / ".git"
+        if not git_directory.is_dir():
+            raise ContractError("temporary remote cleanup ownership requires a Git clone directory")
+        remote_stat = remote_root.stat()
+        git_stat = git_directory.stat()
+        ownership["remote_identity"] = {
+            "remote_device": remote_stat.st_dev,
+            "remote_inode": remote_stat.st_ino,
+            "git_device": git_stat.st_dev,
+            "git_inode": git_stat.st_ino,
+            "origin": redact_git_source(_read_git_origin(remote_root) or ""),
+        }
+    atomic_write_json(root / SESSION_CLEANUP_OWNER_FILE, ownership)
     append_checkpoint(root, session)
     save_session(root, session)
     return session
@@ -5074,9 +5106,48 @@ def _append_label(lines: list[str], label: str, value: Any) -> None:
     lines.extend((f"- {label}: {_markdown_cell(value)}",))
 
 
-def _feature_detail_lines(feature: Mapping[str, Any]) -> list[str]:
+def _feature_detail_lines(
+    feature: Mapping[str, Any],
+    *,
+    roles: Sequence[Mapping[str, Any]] = (),
+    surfaces: Sequence[Mapping[str, Any]] = (),
+    packets: Sequence[Mapping[str, Any]] = (),
+) -> list[str]:
     feature_id = feature.get("feature_id", "unknown-feature")
     lines = [f"### {_markdown_cell(feature_id)} — {_markdown_cell(feature.get('name'))}", ""]
+    chain_by_stage = {
+        str(stage.get("stage")): stage
+        for stage in feature.get("chain_coverage", [])
+        if isinstance(stage, Mapping)
+    }
+    feature_roles = [
+        role for role in roles if role.get("role_id") in feature.get("roles", [])
+    ]
+    feature_surfaces = [
+        surface for surface in surfaces if surface.get("surface_id") in feature.get("surfaces", [])
+    ]
+    interactions = [
+        interaction
+        for interaction in feature.get("interactions", [])
+        if isinstance(interaction, Mapping)
+    ]
+    packet_findings = []
+    for packet in packets:
+        candidates = packet.get("candidate_functions", [])
+        if any(
+            isinstance(candidate, Mapping) and candidate.get("feature_id") == feature_id
+            for candidate in candidates
+        ):
+            packet_findings.append(packet)
+    rejected_hypotheses = [
+        hypothesis
+        for packet in packet_findings
+        for hypothesis in packet.get("excluded_hypotheses", [])
+    ]
+    independent_claims = [
+        claim for interaction in interactions for claim in interaction.get("independent_claims", [])
+    ]
+    related_features: list[str] = []
     scalar_fields = (
         ("Feature type", "feature_type"),
         ("Domain", "domain"),
@@ -5106,6 +5177,73 @@ def _feature_detail_lines(feature: Mapping[str, Any]) -> list[str]:
     )
     for label, field in scalar_fields:
         _append_label(lines, label, feature.get(field))
+    canonical_details = (
+        ("Entries and channels", feature_surfaces),
+        (
+            "Trigger and preconditions",
+            {
+                "availability_conditions": feature.get("availability_conditions"),
+                "chain_stage": chain_by_stage.get("trigger-and-preconditions"),
+            },
+        ),
+        ("Inputs", independent_claims),
+        (
+            "Outputs and observable results",
+            {
+                "observable_result": feature.get("observable_result"),
+                "interaction_results": [item.get("observable_result") for item in interactions],
+            },
+        ),
+        (
+            "Normal flow",
+            {
+                "current_behavior": feature.get("current_behavior"),
+                "interactions": interactions,
+            },
+        ),
+        (
+            "Branches, failures, and boundaries",
+            chain_by_stage.get("success-failure-and-boundary-results"),
+        ),
+        ("Page interaction", interactions),
+        (
+            "Permissions and business rules",
+            {
+                "roles": [
+                    {
+                        "role_id": role.get("role_id"),
+                        "permissions": role.get("permissions"),
+                        "data_scope": role.get("data_scope"),
+                    }
+                    for role in feature_roles
+                ],
+                "chain_stage": chain_by_stage.get("business-rules"),
+            },
+        ),
+        (
+            "Role and channel differences",
+            {
+                "roles": [role.get("role_id") for role in feature_roles],
+                "channels": [surface.get("surface_type") for surface in feature_surfaces],
+                "surfaces": [surface.get("surface_id") for surface in feature_surfaces],
+                "availability_conditions": feature.get("availability_conditions"),
+            },
+        ),
+        ("Related and dependent functions", related_features),
+        (
+            "Implementation, test, contract, and product evidence",
+            {
+                "supporting": feature.get("evidence_refs"),
+                "groups": feature.get("evidence_groups"),
+                "paths": feature.get("paths"),
+            },
+        ),
+        ("Contrary evidence and conflicts", feature.get("contrary_evidence_refs")),
+        ("Rejected hypotheses", rejected_hypotheses),
+        ("Residual unknowns", feature.get("unknowns")),
+    )
+    for label, value in canonical_details:
+        _append_label(lines, label, value)
     lines.extend(("", "#### Chain coverage", ""))
     chain_rows = [
         (
@@ -5143,6 +5281,7 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
     surfaces = [item for item in graph.get("surfaces", []) if isinstance(item, Mapping)]
     items = [item for item in graph.get("investigation_items", []) if isinstance(item, Mapping)]
     evidence = [item for item in graph.get("canonical_evidence", []) if isinstance(item, Mapping)]
+    packets = [item for item in graph.get("accepted_packets", []) if isinstance(item, Mapping)]
     all_features = [*current_features, *non_current]
     state_counts = {state: sum(feature.get("state") == state for feature in all_features) for state in sorted(FEATURE_STATES)}
     confidence_counts = {
@@ -5196,6 +5335,7 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
                 ("Newest file mtime", snapshot.get("newest_mtime")),
             )
         )
+    snapshot_rows.append(("Stable at analysis start", snapshot.get("stable_at_start")))
     lines.extend(_markdown_table(("Field", "Value"), snapshot_rows))
     lines.append("")
 
@@ -5327,31 +5467,90 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
     _append_section(lines, MARKDOWN_SECTION_TITLES[9])
     if current_features:
         for feature in sorted(current_features, key=lambda item: (str(item.get("domain")), str(item.get("feature_id")))):
-            lines.extend(_feature_detail_lines(feature))
+            lines.extend(
+                _feature_detail_lines(
+                    feature,
+                    roles=roles,
+                    surfaces=surfaces,
+                    packets=packets,
+                )
+            )
     else:
         lines.extend(("Not applicable: no current features occur in the validated graph.", ""))
 
     _append_section(lines, MARKDOWN_SECTION_TITLES[10])
-    lines.extend(
+    cross_cutting_rows = [
         (
-            "The validated graph does not define a separate cross-cutting-function container. Evidence-supported cross-cutting behavior remains attached to the referenced current or non-current feature IDs in the detailed registers.",
-            "",
+            feature.get("feature_id"),
+            feature.get("name"),
+            feature.get("domain"),
+            feature.get("roles") or feature.get("system_actor"),
+            feature.get("surfaces"),
+            feature.get("current_behavior"),
+            feature.get("product_intent"),
+            feature.get("intent_delta"),
+            feature.get("state"),
+            feature.get("confidence"),
+            feature.get("evidence_refs"),
+        )
+        for feature in all_features
+        if str(feature.get("feature_type")).casefold()
+        == "cross-cutting product function".casefold()
+    ]
+    lines.extend(
+        _markdown_table(
+            (
+                "Feature ID", "Name", "Domain", "Roles or actor", "Surfaces",
+                "Current behavior", "Product intent", "Delta", "State", "Confidence",
+                "Evidence",
+            ),
+            cross_cutting_rows,
         )
     )
+    lines.append("")
 
     _append_section(lines, MARKDOWN_SECTION_TITLES[11])
-    lines.extend(
+    non_functional_rows = [
         (
-            "The validated graph does not define a separate non-functional-characteristic container. Code-, configuration-, test-, and document-supported characteristics remain attached to their feature claims and evidence IDs; no additional characteristic is inferred during rendering.",
-            "",
+            feature.get("feature_id"),
+            {
+                "domain": feature.get("domain"),
+                "surfaces": feature.get("surfaces"),
+                "availability_conditions": feature.get("availability_conditions"),
+            },
+            feature.get("current_behavior"),
+            feature.get("product_intent"),
+            feature.get("intent_delta"),
+            {"state": feature.get("state"), "confidence": feature.get("confidence")},
+            feature.get("evidence_refs"),
+            feature.get("unknowns"),
+        )
+        for feature in all_features
+    ]
+    lines.extend(
+        _markdown_table(
+            (
+                "Feature ID", "Scope", "Current characteristic",
+                "Documented commitment or intent", "Delta", "State", "Evidence",
+                "Unverified areas",
+            ),
+            non_functional_rows,
         )
     )
+    lines.append("")
 
     _append_section(lines, MARKDOWN_SECTION_TITLES[12])
     lines.extend(("### Non-current function register", ""))
     if non_current:
         for feature in sorted(non_current, key=lambda item: str(item.get("feature_id"))):
-            lines.extend(_feature_detail_lines(feature))
+            lines.extend(
+                _feature_detail_lines(
+                    feature,
+                    roles=roles,
+                    surfaces=surfaces,
+                    packets=packets,
+                )
+            )
     else:
         lines.extend(("Not applicable: no non-current functions occur in the validated graph.", ""))
     lines.extend(("### Isolated evidence register", ""))
@@ -5376,11 +5575,31 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
 
     _append_section(lines, MARKDOWN_SECTION_TITLES[13])
     packet_rows = [
-        (packet.get("packet_id"), packet.get("task_id"), packet.get("task_summary"), packet.get("conclusion"), packet.get("remaining_unknowns"), packet.get("commands_observed"))
-        for packet in graph.get("accepted_packets", [])
-        if isinstance(packet, Mapping)
+        (
+            packet.get("packet_id"),
+            packet.get("task_id"),
+            packet.get("task_summary"),
+            packet.get("conclusion"),
+            packet.get("excluded_hypotheses"),
+            packet.get("remaining_unknowns"),
+            packet.get("referrals"),
+            packet.get("boundary_observations"),
+            packet.get("coverage"),
+            packet.get("permissions"),
+            packet.get("commands_observed"),
+        )
+        for packet in packets
     ]
-    lines.extend(_markdown_table(("Packet ID", "Task ID", "Summary", "Conclusion", "Remaining unknowns", "Executed commands"), packet_rows))
+    lines.extend(
+        _markdown_table(
+            (
+                "Packet ID", "Task ID", "Summary", "Conclusion", "Excluded hypotheses",
+                "Remaining unknowns", "Referrals", "Boundary observations", "Coverage",
+                "Permissions", "Executed commands",
+            ),
+            packet_rows,
+        )
+    )
     lines.extend(("", "### Human-review requests", ""))
     review_rows = [
         (review.get("review_id"), review.get("status"), review.get("blocking"), review.get("question"), review.get("affected_claim_ids"))
@@ -5393,6 +5612,255 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
     _append_section(lines, MARKDOWN_SECTION_TITLES[14])
     coverage_rows = [(key.replace("_", " ").title(), value) for key, value in sorted(coverage.items())]
     lines.extend(_markdown_table(("Coverage measure", "Value"), coverage_rows))
+    lines.extend(("", "### Role-by-domain coverage", ""))
+    coverage_role_rows = []
+    for role in roles:
+        role_id = role.get("role_id")
+        for domain in role.get("accessible_domains", []) or ["Not applicable"]:
+            coverage_role_rows.append(
+                (
+                    role_id,
+                    domain,
+                    [
+                        feature.get("feature_id")
+                        for feature in current_features
+                        if role_id in feature.get("roles", []) and feature.get("domain") == domain
+                    ],
+                    [
+                        feature.get("feature_id")
+                        for feature in non_current
+                        if role_id in feature.get("roles", []) and feature.get("domain") == domain
+                    ],
+                    [
+                        item.get("item_id", item.get("feature_id"))
+                        for item in isolated
+                        if role_id in item.get("role_ids", [])
+                    ],
+                )
+            )
+    lines.extend(
+        _markdown_table(
+            ("Role ID", "Domain", "Current features", "Non-current features", "Isolated items"),
+            coverage_role_rows,
+        )
+    )
+
+    lines.extend(("", "### Domain-by-surface coverage", ""))
+    surface_by_id = {
+        str(surface.get("surface_id")): surface for surface in surfaces
+    }
+    domain_surface_index: dict[tuple[str, str], dict[str, list[str]]] = {}
+    for feature in all_features:
+        domain = str(feature.get("domain"))
+        for surface_id in feature.get("surfaces", []):
+            surface = surface_by_id.get(str(surface_id), {})
+            key = (domain, str(surface.get("surface_type", "unknown")))
+            indexed = domain_surface_index.setdefault(key, {"surfaces": [], "features": []})
+            indexed["surfaces"].append(str(surface_id))
+            indexed["features"].append(str(feature.get("feature_id")))
+    lines.extend(
+        _markdown_table(
+            ("Domain", "Surface type", "Surface IDs", "Feature IDs"),
+            [
+                (domain, surface_type, sorted(set(values["surfaces"])), sorted(set(values["features"])))
+                for (domain, surface_type), values in sorted(domain_surface_index.items())
+            ],
+        )
+    )
+
+    lines.extend(("", "### Surface outcome counts", ""))
+    surface_count_rows = [
+        (
+            surface_type,
+            counts.get("discovered"),
+            counts.get("scanned"),
+            counts.get("mapped"),
+            counts.get("isolated"),
+            counts.get("excluded"),
+            counts.get("blocked"),
+            counts.get("unresolved"),
+        )
+        for surface_type, counts in sorted(coverage.get("surface_counts", {}).items())
+        if isinstance(counts, Mapping)
+    ]
+    lines.extend(
+        _markdown_table(
+            ("Surface type", "Discovered", "Scanned", "Mapped", "Isolated", "Excluded", "Blocked", "Unresolved"),
+            surface_count_rows,
+        )
+    )
+
+    lines.extend(("", "### Investigation-item terminal counts", ""))
+    terminal_groups: dict[str, list[str]] = {}
+    for item in items:
+        terminal_groups.setdefault(str(item.get("terminal_classification")), []).append(
+            str(item.get("item_id"))
+        )
+    lines.extend(
+        _markdown_table(
+            ("Terminal classification", "Count", "Investigation item IDs"),
+            [(terminal, len(item_ids), item_ids) for terminal, item_ids in sorted(terminal_groups.items())],
+        )
+    )
+
+    lines.extend(("", "### Feature outcome counts", ""))
+    feature_outcome_rows = []
+    for dimension, values in (
+        ("Domain", sorted({str(feature.get("domain")) for feature in all_features})),
+        ("Feature type", sorted({str(feature.get("feature_type")) for feature in all_features})),
+        ("State", sorted(FEATURE_STATES)),
+        ("Confidence", ["High", "Medium", "Low"]),
+    ):
+        field = {"Domain": "domain", "Feature type": "feature_type", "State": "state", "Confidence": "confidence"}[dimension]
+        for value in values:
+            feature_outcome_rows.append(
+                (
+                    dimension,
+                    value,
+                    sum(feature.get(field) == value for feature in all_features),
+                    [feature.get("feature_id") for feature in all_features if feature.get(field) == value],
+                )
+            )
+    lines.extend(_markdown_table(("Dimension", "Value", "Count", "Feature IDs"), feature_outcome_rows))
+
+    lines.extend(("", "### Production reachability and intent deltas", ""))
+    lines.extend(
+        _markdown_table(
+            ("Feature ID", "Reachability", "Dead-code assessment", "Intent delta", "State", "Confidence"),
+            [
+                (
+                    feature.get("feature_id"),
+                    feature.get("production_reachability"),
+                    feature.get("dead_code_assessment"),
+                    feature.get("intent_delta"),
+                    feature.get("state"),
+                    feature.get("confidence"),
+                )
+                for feature in all_features
+            ],
+        )
+    )
+
+    lines.extend(("", "### Chain-stage outcome counts", ""))
+    chain_groups: dict[tuple[str, str], list[str]] = {}
+    for feature in all_features:
+        for stage in feature.get("chain_coverage", []):
+            if isinstance(stage, Mapping):
+                key = (str(stage.get("stage")), str(stage.get("rating")))
+                chain_groups.setdefault(key, []).append(str(feature.get("feature_id")))
+    lines.extend(
+        _markdown_table(
+            ("Stage", "Outcome", "Count", "Affected feature IDs"),
+            [
+                (stage, rating, len(feature_ids), feature_ids)
+                for (stage, rating), feature_ids in sorted(chain_groups.items())
+            ],
+        )
+    )
+
+    lines.extend(("", "### Placeholder-role coverage", ""))
+    lines.extend(
+        _markdown_table(
+            ("Role ID", "Status", "Domains", "Current features", "Permission branches"),
+            [
+                (
+                    role.get("role_id"),
+                    role.get("investigation_status"),
+                    role.get("accessible_domains"),
+                    [feature.get("feature_id") for feature in all_features if role.get("role_id") in feature.get("roles", [])],
+                    role.get("permissions"),
+                )
+                for role in roles
+                if role.get("placeholder") is True
+            ],
+        )
+    )
+
+    lines.extend(("", "### Snapshot stability", ""))
+    lines.extend(
+        _markdown_table(
+            ("Snapshot ID", "Kind", "Stable at analysis start", "Manifest digest", "Final check"),
+            [
+                (
+                    snapshot.get("snapshot_id"),
+                    snapshot.get("kind"),
+                    snapshot.get("stable_at_start"),
+                    snapshot.get("manifest_digest"),
+                    "Repeated by lint and publish before atomic publication.",
+                )
+            ],
+        )
+    )
+
+    lines.extend(("", "### Exclusions and project exceptions", ""))
+    lines.extend(
+        _markdown_table(
+            ("Default output exclusion", "Project exclusions", "Manifest file count"),
+            [
+                (
+                    "feature-map*.md",
+                    snapshot.get("exclusions"),
+                    snapshot.get("manifest", {}).get("file_count")
+                    if isinstance(snapshot.get("manifest"), Mapping)
+                    else None,
+                )
+            ],
+        )
+    )
+
+    lines.extend(("", "### Dynamic-validation coverage", ""))
+    lines.extend(
+        _markdown_table(
+            ("Packet ID", "Commands observed", "Permission requests", "Denied or unresolved requests", "Localized effects"),
+            [
+                (
+                    packet.get("packet_id"),
+                    packet.get("commands_observed"),
+                    packet.get("permission_requests"),
+                    [
+                        request
+                        for request in packet.get("permission_requests", [])
+                        if isinstance(request, Mapping)
+                        and request.get("outcome") in {"DENIED", None}
+                    ],
+                    packet.get("remaining_unknowns"),
+                )
+                for packet in packets
+            ],
+        )
+    )
+
+    lines.extend(("", "### External-evidence coverage", ""))
+    external_evidence = [reference for reference in evidence if reference.get("external_source") is True]
+    lines.extend(
+        _markdown_table(
+            ("Count", "Evidence IDs", "Paths", "Associated claims"),
+            [
+                (
+                    len(external_evidence),
+                    [reference.get("evidence_id") for reference in external_evidence],
+                    [reference.get("path") for reference in external_evidence],
+                    [reference.get("claim_ids") for reference in external_evidence],
+                )
+            ],
+        )
+    )
+
+    lines.extend(("", "### Subagent, audit, and review outcomes", ""))
+    lines.extend(
+        _markdown_table(
+            ("Accepted packet IDs", "Task IDs", "Packet conclusions", "Human-review requests", "Residual unknowns"),
+            [
+                (
+                    [packet.get("packet_id") for packet in packets],
+                    [packet.get("task_id") for packet in packets],
+                    [packet.get("conclusion") for packet in packets],
+                    graph.get("human_review_requests"),
+                    [packet.get("remaining_unknowns") for packet in packets],
+                )
+            ],
+        )
+    )
     lines.extend(("", "### Blocked impacts", ""))
     blocked_rows = []
     for item in items:
@@ -5547,6 +6015,52 @@ def _resolved_cleanup_directory(path: Path, label: str) -> Path:
     return resolved
 
 
+def _validated_session_cleanup_owner(session_root: Path) -> dict[str, Any]:
+    try:
+        session = load_json(session_root / "session.json")
+        owner = load_json(session_root / SESSION_CLEANUP_OWNER_FILE)
+    except ContractError as exc:
+        raise ContractError("session ownership record is missing or unreadable") from exc
+    focus = session.get("focus_lock")
+    expected = {
+        "schema_version": SCHEMA_VERSION,
+        "session_id": session.get("session_id"),
+        "session_root": str(session_root),
+    }
+    if not isinstance(focus, Mapping) or focus.get("session_root") != str(session_root):
+        raise ContractError("session ownership does not bind the session focus root")
+    if not all(owner.get(field) == value for field, value in expected.items()):
+        raise ContractError("session ownership record does not bind this session root")
+    token = owner.get("owner_token")
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
+        raise ContractError("session ownership record has an invalid owner token")
+    return owner
+
+
+def _validate_remote_cleanup_owner(
+    remote_root: Path, session_owner: Mapping[str, Any]
+) -> None:
+    if session_owner.get("remote_root") != str(remote_root):
+        raise ContractError("remote_root was not registered by session ownership")
+    git_directory = remote_root / ".git"
+    if not git_directory.is_dir():
+        raise ContractError("registered remote_root is not a temporary Git clone")
+    try:
+        remote_stat = remote_root.stat()
+        git_stat = git_directory.stat()
+    except OSError as exc:
+        raise ContractError("registered remote_root identity cannot be read") from exc
+    expected_identity = {
+        "remote_device": remote_stat.st_dev,
+        "remote_inode": remote_stat.st_ino,
+        "git_device": git_stat.st_dev,
+        "git_inode": git_stat.st_ino,
+        "origin": redact_git_source(_read_git_origin(remote_root) or ""),
+    }
+    if session_owner.get("remote_identity") != expected_identity:
+        raise ContractError("remote_root identity does not match the session ownership record")
+
+
 def validate_cleanup_targets(
     session_root: Path, remote_root: Path | None, output_path: Path
 ) -> list[str]:
@@ -5558,15 +6072,17 @@ def validate_cleanup_targets(
     if output.suffix.lower() != ".md" or not output.parent.is_dir():
         raise ContractError("output_path must be a Markdown path with an existing parent")
     targets = [_resolved_cleanup_directory(session_root, "session_root")]
+    session_owner = _validated_session_cleanup_owner(targets[0])
     if remote_root is not None:
         targets.append(_resolved_cleanup_directory(remote_root, "remote_root"))
         if not _is_managed_clone(targets[-1]):
             raise ContractError("remote_root must be inside a managed temporary clone root")
+        _validate_remote_cleanup_owner(targets[-1], session_owner)
+    elif session_owner.get("remote_root") is not None:
+        raise ContractError("registered remote cleanup root is required")
     for target in targets:
         if output == target or _is_within(output, target):
             raise ContractError("cleanup target equals or contains output_path")
-        if (target / ".git").exists() and remote_root is None:
-            raise ContractError("session_root must not be a workspace root")
     if len(targets) == 2 and (
         targets[0] == targets[1]
         or _is_within(targets[0], targets[1])
@@ -5623,15 +6139,46 @@ def _linted_artifact(
 
 def _publish_linted_bytes(draft: Path, output_path: Path, expected_digest: str) -> None:
     output = output_path.resolve()
-    if output.exists():
-        raise ContractError(f"output path collision: {output}")
     if not output.parent.is_dir():
         raise ContractError(f"output parent does not exist: {output.parent}")
-    descriptor, temporary_name = tempfile.mkstemp(
-        dir=output.parent, prefix=f".{output.name}.", suffix=".tmp"
-    )
-    temporary = Path(temporary_name)
+    reservation_token = os.urandom(32)
+    reservation_identity: tuple[int, int] | None = None
+    reservation_descriptor = -1
+    descriptor = -1
+    temporary: Path | None = None
+    published = False
+
+    def reservation_is_owned() -> bool:
+        if reservation_identity is None:
+            return False
+        try:
+            stat = output.stat()
+            return (
+                (stat.st_dev, stat.st_ino) == reservation_identity
+                and output.read_bytes() == reservation_token
+            )
+        except OSError:
+            return False
+
     try:
+        try:
+            reservation_descriptor = os.open(
+                output,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600,
+            )
+        except FileExistsError as exc:
+            raise ContractError(f"output path collision: {output}") from exc
+        os.write(reservation_descriptor, reservation_token)
+        os.fsync(reservation_descriptor)
+        reserved_stat = os.fstat(reservation_descriptor)
+        reservation_identity = (reserved_stat.st_dev, reserved_stat.st_ino)
+        os.close(reservation_descriptor)
+        reservation_descriptor = -1
+        descriptor, temporary_name = tempfile.mkstemp(
+            dir=output.parent, prefix=f".{output.name}.", suffix=".tmp"
+        )
+        temporary = Path(temporary_name)
         with draft.open("rb") as source, os.fdopen(descriptor, "wb") as destination:
             descriptor = -1
             shutil.copyfileobj(source, destination)
@@ -5640,16 +6187,27 @@ def _publish_linted_bytes(draft: Path, output_path: Path, expected_digest: str) 
         copied = temporary.read_bytes()
         if _markdown_bytes_digest(copied) != expected_digest:
             raise ContractError("temporary Markdown copy failed digest verification")
+        if not reservation_is_owned():
+            raise ContractError("output reservation was replaced or modified before publication")
         os.replace(temporary, output)
+        published = True
     except OSError as exc:
         raise ContractError(f"cannot publish Markdown atomically: {exc}") from exc
     finally:
+        if reservation_descriptor >= 0:
+            os.close(reservation_descriptor)
         if descriptor >= 0:
             os.close(descriptor)
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+        if not published and reservation_is_owned():
+            try:
+                output.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def _preflight_json_arguments(args: argparse.Namespace) -> None:
