@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -228,6 +229,10 @@ class FeatureMapSkillContract(unittest.TestCase):
                 self.assertIn(f"`{command}`", body)
         normalized = re.sub(r"[ \t]+", " ", body.replace("\r\n", "\n"))
         self.assertIn(EXPECTED_LOOP, normalized)
+        self.assert_body_clauses(
+            "Load focus, decisions, permissions, phase, pending question, and task state from the "
+            "session rather than conversation memory"
+        )
 
     def test_one_question_and_output_target_behavior(self) -> None:
         self.assert_body_clauses(
@@ -260,6 +265,8 @@ class FeatureMapSkillContract(unittest.TestCase):
             "Ask separately before installing dependencies, building, running tests, starting "
             "services, or running repository scripts",
             "Access to an external source always requires explicit user approval",
+            "Ask before any degraded mode that removes a core source area, state enforcement, "
+            "independent investigation, or independent omission audit",
             "Treat human review as non-blocking by default",
             "Continue through omission audit and final output unless the user explicitly asks to wait",
         )
@@ -268,7 +275,8 @@ class FeatureMapSkillContract(unittest.TestCase):
         self.assert_body_clauses(
             "Subagents must not modify the shared graph, make final product judgments, directly "
             "address the user, spawn nested workers, install dependencies, build, run tests, start "
-            "services, execute repository or project scripts, expand their assigned scope",
+            "services, execute repository or project scripts, expand their assigned scope, access "
+            "external sources without approval, or write to the analyzed project",
             "The main Agent is the sole dispatcher and the only Agent that presents permission "
             "questions to the user",
         )
@@ -294,7 +302,10 @@ class FeatureMapSkillContract(unittest.TestCase):
             r"human review (?:is|remains|must be) blocking by default",
             r"main agent (?:does not|doesn't|never|must not) own",
             r"produce (?:multiple|more than one) user-facing markdown files?",
+            r"(?:keep|load|store|recover) focus (?:only )?(?:in|from) conversation memory",
+            r"(?:enter|use|accept|switch to) (?:a )?core degraded mode without approval",
             r"subagents (?:may|can|must) (?:modify the shared graph|make final product judgments|directly address the user|spawn nested workers)",
+            r"subagents (?:may|can|must) (?:install dependencies|build(?: the project)?|run tests|start services|execute repository or project scripts|access external sources without approval|write to the analyzed project)",
         )
         for pattern in forbidden:
             with self.subTest(pattern=pattern):
@@ -304,6 +315,122 @@ class FeatureMapSkillContract(unittest.TestCase):
         _, body = self.skill_parts()
         self.assertNotRegex(body, re.compile(r"\b(?:TODO|TBD)\b", re.IGNORECASE))
         self.assertLessEqual(len(body.splitlines()), 500)
+
+
+class FeatureMapSkillMutationContract(unittest.TestCase):
+    """Prove the static checker rejects opposite-semantics Skill mutations."""
+
+    checker_methods = (
+        "test_required_tool_commands_and_per_turn_loop_are_explicit",
+        "test_permission_gates_and_non_blocking_review",
+        "test_subagent_hard_boundaries_are_explicit",
+        "test_required_semantics_are_not_contradicted",
+    )
+
+    def run_checker(self, skill_text: str, method_names: tuple[str, ...]) -> unittest.TestResult:
+        original_read = read_required
+
+        def read_override(path: Path) -> str:
+            if path == SKILL_PATH:
+                return skill_text
+            return original_read(path)
+
+        result = unittest.TestResult()
+        with mock.patch(f"{__name__}.read_required", side_effect=read_override):
+            for method_name in method_names:
+                FeatureMapSkillContract(method_name).run(result)
+        self.assertEqual(result.errors, [], "Mutation checks must fail by assertion, not error")
+        return result
+
+    def assert_checker_rejects(self, skill_text: str, method_names: tuple[str, ...]) -> None:
+        result = self.run_checker(skill_text, method_names)
+        self.assertGreater(
+            len(result.failures),
+            0,
+            f"MUTATION_UNDETECTED by {', '.join(method_names)}",
+        )
+
+    def assert_checker_accepts(self, skill_text: str, method_names: tuple[str, ...]) -> None:
+        result = self.run_checker(skill_text, method_names)
+        self.assertEqual(result.failures, [])
+
+    def test_mutation_rejects_focus_carried_only_by_conversation_memory(self) -> None:
+        skill_text = read_required(SKILL_PATH)
+        mutated, replacements = re.subn(
+            r"Load (?:focus, )?decisions, permissions, phase, pending question, and task state "
+            r"from the session rather than conversation memory\.",
+            "Keep focus only in conversation memory. Load decisions, permissions, phase, pending "
+            "question, and task state from the session rather than conversation memory.",
+            skill_text,
+            count=1,
+        )
+        self.assertEqual(replacements, 1, "Focus mutation must change the Skill text")
+        self.assert_checker_rejects(
+            mutated,
+            (
+                "test_required_tool_commands_and_per_turn_loop_are_explicit",
+                "test_required_semantics_are_not_contradicted",
+            ),
+        )
+
+    def test_mutation_rejects_removed_trailing_subagent_boundaries(self) -> None:
+        skill_text = read_required(SKILL_PATH)
+        boundary = ", access external sources without approval, or write to the analyzed project"
+        self.assertIn(boundary, skill_text)
+        mutated = skill_text.replace(boundary, "", 1)
+        mutated += "\nSubagents may install dependencies.\n"
+        self.assert_checker_rejects(
+            mutated,
+            (
+                "test_subagent_hard_boundaries_are_explicit",
+                "test_required_semantics_are_not_contradicted",
+            ),
+        )
+
+    def test_mutation_rejects_core_degradation_without_approval(self) -> None:
+        skill_text = read_required(SKILL_PATH)
+        gate = (
+            "Ask before any degraded mode that removes a core source area, state enforcement, "
+            "independent investigation, or independent omission audit."
+        )
+        self.assertIn(gate, skill_text)
+        mutated = skill_text.replace(gate, "", 1)
+        mutated += "\nEnter a core degraded mode without approval.\n"
+        self.assert_checker_rejects(
+            mutated,
+            (
+                "test_permission_gates_and_non_blocking_review",
+                "test_required_semantics_are_not_contradicted",
+            ),
+        )
+
+    def test_mutation_rejects_representative_opposite_subagent_permissions(self) -> None:
+        skill_text = read_required(SKILL_PATH)
+        opposites = (
+            "Subagents may install dependencies.",
+            "Subagents may build the project.",
+            "Subagents may run tests.",
+            "Subagents may start services.",
+            "Subagents may execute repository or project scripts.",
+            "Subagents may access external sources without approval.",
+            "Subagents may write to the analyzed project.",
+        )
+        for opposite in opposites:
+            with self.subTest(opposite=opposite):
+                self.assert_checker_rejects(
+                    f"{skill_text}\n{opposite}\n",
+                    (
+                        "test_subagent_hard_boundaries_are_explicit",
+                        "test_required_semantics_are_not_contradicted",
+                    ),
+                )
+
+    def test_mutation_checks_accept_unrelated_prose(self) -> None:
+        skill_text = read_required(SKILL_PATH)
+        self.assert_checker_accepts(
+            f"{skill_text}\nRecord packet identifiers consistently.\n",
+            self.checker_methods,
+        )
 
 
 if __name__ == "__main__":

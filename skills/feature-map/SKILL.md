@@ -34,7 +34,7 @@ load session -> validate snapshot -> session-status -> session-next
 -> perform one allowed action -> session-record -> session-checkpoint -> respond
 ```
 
-Use `snapshot` to verify snapshot identity, `session-status` to read current state, and `session-next` to obtain the legal next action. Load decisions, permissions, phase, pending question, and task state from the session rather than conversation memory. Load only the current graph slice and the references linked for the active phase.
+Use `snapshot` to verify snapshot identity, `session-status` to read current state, and `session-next` to obtain the legal next action. Load focus, decisions, permissions, phase, pending question, and task state from the session rather than conversation memory. Load only the current graph slice and the references linked for the active phase.
 
 Perform exactly one allowed action. Persist its decision, evidence, task, result, or failure with `session-record`; then run `session-checkpoint` before responding. Permit only one pending user question, record it before asking, and interpret the next user answer only against that question. Use `session-transition` only after prerequisites pass and `session-invalidate` when snapshot or decision drift invalidates dependent work.
 
