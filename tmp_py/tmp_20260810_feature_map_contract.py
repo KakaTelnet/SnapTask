@@ -12,6 +12,13 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_PATH = ROOT / "skills" / "feature-map" / "SKILL.md"
 LAUNCHER_PATH = ROOT / "skills" / "feature-map" / "agents" / "openai.yaml"
+ANALYSIS_PROTOCOL_PATH = (
+    ROOT / "skills" / "feature-map" / "references" / "analysis-protocol.md"
+)
+DISCOVERY_PLAYBOOK_PATH = (
+    ROOT / "skills" / "feature-map" / "references" / "discovery-playbook.md"
+)
+EVIDENCE_MODEL_PATH = ROOT / "skills" / "feature-map" / "references" / "evidence-model.md"
 
 EXPECTED_FRONTMATTER = """name: feature-map
 description: Use when mapping, inventorying, discovering, or documenting all product functionality in an existing local directory or Git repository, especially when roles, channels, runtime wiring, evidence, feature states, confidence, or coverage must be reconciled into one Markdown feature map."""
@@ -151,6 +158,37 @@ EXPECTED_LOOP = """load session -> validate snapshot -> session-status -> sessio
 -> load only phase-required references and graph slice
 -> perform one allowed action -> session-record -> session-checkpoint -> respond"""
 
+EXPECTED_FEATURE_STATES = (
+    "Implemented",
+    "Partially implemented",
+    "Declared",
+    "Planned",
+    "Disabled or deprecated",
+    "Uncertain or conflicting",
+)
+
+EXPECTED_CONFIDENCE_LEVELS = ("High", "Medium", "Low")
+
+EXPECTED_CHAIN_STAGES = (
+    "entry",
+    "role-and-permission",
+    "trigger-and-preconditions",
+    "business-rules",
+    "data-and-state-changes",
+    "external-side-effects",
+    "success-failure-and-boundary-results",
+    "test-or-contract-evidence",
+)
+
+EXPECTED_BLOCKED_REASONS = (
+    "PERMISSION_DENIED",
+    "UNREADABLE_OR_CORRUPT_CONTENT",
+    "MISSING_DEPENDENCY_OR_GENERATED_CONTENT",
+    "MISSING_SUBMODULE_OR_LFS_DATA",
+    "UNAUTHORIZED_EXECUTION",
+    "UNAVAILABLE_EXTERNAL_SOURCE",
+)
+
 
 def read_required(path: Path) -> str:
     if not path.is_file():
@@ -167,6 +205,316 @@ def split_skill(text: str) -> tuple[str, str]:
 
 def normalize_prose(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+class ReferenceContractMixin:
+    reference_path: Path
+
+    def reference_text(self) -> str:
+        return read_required(self.reference_path)
+
+    def assert_reference_clauses(self, *clauses: str) -> None:
+        normalized = normalize_prose(self.reference_text())
+        for clause in clauses:
+            with self.subTest(clause=clause):
+                self.assertIn(normalize_prose(clause), normalized)
+
+    def assert_reference_headings(self, *headings: str) -> None:
+        text = self.reference_text()
+        actual = tuple(re.findall(r"^## (.+)$", text, re.MULTILINE))
+        self.assertEqual(actual, headings)
+
+    def assert_enum_values(self, *values: str) -> None:
+        text = self.reference_text()
+        for value in values:
+            with self.subTest(value=value):
+                self.assertRegex(text, rf"`{re.escape(value)}`")
+
+
+class AnalysisProtocolContract(ReferenceContractMixin, unittest.TestCase):
+    reference_path = ANALYSIS_PROTOCOL_PATH
+
+    def test_structure_separates_orchestration_responsibilities(self) -> None:
+        self.assert_reference_headings(
+            "Contents",
+            "Input and address confirmation",
+            "Safe acquisition and snapshot",
+            "Governance and deterministic inventory",
+            "Permission-bearing actions",
+            "Artifact lineage and transactional writes",
+            "Failure, retry, and invalidation",
+            "Degraded modes and completion",
+            "Final validation, render, and cleanup",
+        )
+
+    def test_address_and_snapshot_contract_is_complete(self) -> None:
+        self.assert_reference_clauses(
+            "Keep project_source, analysis_root, session_root, output_path, and evidence_base "
+            "as distinct normalized addresses",
+            "For local input, read the working tree in place, include stable uncommitted content, "
+            "and never switch, reset, clean, or otherwise alter the repository",
+            "For Git-address input, resolve the requested ref or remote default branch to one exact "
+            "commit in an isolated temporary clone",
+            "Record the credential-free source address, requested ref, resolved branch, tag, or "
+            "commit, exact commit ID, shallow status, submodule availability, Git LFS availability, "
+            "dirty state, uncommitted-content inclusion, and start and completion stability",
+            "For non-Git input, identify the snapshot with a deterministic ordinary-file manifest "
+            "fingerprint plus every newest project-relative path and its ISO 8601 modification time",
+            "Use identical exclusions for the initial and final non-Git scans",
+            "Do not initialize missing submodules or Git LFS content without explicit user approval",
+            "Never combine results from different snapshots",
+        )
+
+    def test_governance_permission_and_external_access_boundaries(self) -> None:
+        self.assert_reference_clauses(
+            "Read AGENTS.md, README files, contributor guidance, workspace configuration, and "
+            "project-designated sources of truth before interpretation",
+            "The main Agent executes or mediates every permission-bearing action",
+            "Subagents never install dependencies, build, run tests, start services, execute "
+            "repository or project scripts, expand assigned scope, directly address the user, or "
+            "access external sources without approval",
+            "Ask separately before installing dependencies, building, running tests, starting "
+            "services, or running repository scripts",
+            "External source access always requires an explicit user decision",
+            "Human review is non-blocking by default and occurs only after required deep research",
+        )
+
+    def test_artifact_failure_and_degradation_contract_matches_state_model(self) -> None:
+        self.assert_reference_clauses(
+            "Every internal artifact records session_id, snapshot_id, schema_version, "
+            "producing_phase, decision_dependencies, task_dependencies, and artifact_revision",
+            "Every failure records failure_id, phase and time, operation and scope, redacted error "
+            "summary, severity, retry eligibility, affected roles, domains, surfaces, evidence, and "
+            "artifacts, user-decision requirement, resolution state, and invalidated downstream "
+            "artifacts",
+            "Record source coverage, investigation mode, omission audit, validation, external "
+            "evidence, and snapshot status as independent degradation dimensions",
+            "Ask for explicit approval before losing a core source area, state enforcement, "
+            "independent investigation, or independent omission audit",
+            "Retry only idempotent, plausibly transient operations",
+            "An upstream change invalidates every dependent graph section, audit, statistic, and draft",
+        )
+        self.assert_enum_values(
+            "CRITICAL",
+            "MAJOR",
+            "MINOR",
+            "NOTICE",
+            "RESOLVED",
+            "WAITING_USER",
+            "DEGRADED_APPROVED",
+            "INVALIDATED",
+            "TERMINAL",
+            "CLEANUP_PENDING",
+        )
+
+    def test_final_validation_render_and_cleanup_preserve_output(self) -> None:
+        self.assert_reference_clauses(
+            "Validate the session, task graph, evidence graph, feature IDs, evidence, chain_coverage, "
+            "state, confidence, coverage, and statistics",
+            "Render and lint a temporary Markdown file before atomically moving it to output_path",
+            "Delete only the exact validated session_root and temporary remote analysis_root",
+            "Never delete, overwrite, or include output_path in cleanup",
+            "If cleanup fails, retain the final Markdown and record CLEANUP_PENDING with the exact "
+            "validated residual path",
+        )
+
+    def test_opposite_or_unsafe_orchestration_semantics_are_absent(self) -> None:
+        normalized = normalize_prose(self.reference_text())
+        forbidden = (
+            r"subagents (?:may|can|must) (?:install dependencies|build|run tests|start services|execute repository or project scripts|directly address the user)",
+            r"external source access (?:never|does not|doesn't|must not) require .*user decision",
+            r"(?:may|can|must) (?:combine|merge) results from different snapshots",
+            r"human review (?:is|remains|must be) blocking by default",
+            r"(?:enter|accept|use) .*degraded mode without approval",
+            r"cleanup (?:may|can|must) .*output_path",
+        )
+        for pattern in forbidden:
+            with self.subTest(pattern=pattern):
+                self.assertNotRegex(normalized, re.compile(pattern))
+
+
+class DiscoveryPlaybookContract(ReferenceContractMixin, unittest.TestCase):
+    reference_path = DISCOVERY_PLAYBOOK_PATH
+
+    def test_structure_separates_discovery_responsibilities(self) -> None:
+        self.assert_reference_headings(
+            "Contents",
+            "Discovery loop",
+            "Top-down product-entry tracing",
+            "Bottom-up runtime-wiring tracing",
+            "Surface checklist",
+            "Reachability and dead-code search",
+            "Documents, roles, conditions, and old maps",
+            "Exclusions, blocked scope, and coverage",
+        )
+
+    def test_two_direction_discovery_and_required_surfaces(self) -> None:
+        self.assert_reference_clauses(
+            "Trace both product-entry chains and runtime-wiring chains for every candidate domain",
+            "Top-down discovery starts from product-visible entries and follows role and permission, "
+            "trigger and preconditions, business rules, data and state effects, external effects, "
+            "observable results, and failure boundaries",
+            "Bottom-up discovery starts from runtime registrations, exports, consumers, jobs, events, "
+            "configuration, and supported builds and traces toward a product actor, goal, business "
+            "object, and observable result",
+        )
+        self.assert_enum_values(
+            "Web",
+            "admin",
+            "API",
+            "RPC/schema",
+            "webhook",
+            "CLI",
+            "SDK",
+            "plugin",
+            "job",
+            "event",
+            "consumer",
+            "notification",
+            "import/export",
+            "integration",
+            "permissions",
+            "flags",
+            "builds",
+            "versions",
+            "platforms",
+            "state machines",
+            "data effects",
+            "external effects",
+            "documents",
+        )
+
+    def test_reachability_documents_roles_conditions_and_old_maps(self) -> None:
+        self.assert_reference_clauses(
+            "Search routes, APIs, commands, SDK exports, plugin registration, scheduled jobs, event "
+            "subscriptions, message consumers, framework discovery, startup registration, and calls "
+            "from another reachable production chain",
+            "Before calling implementation dead code, check production callers, registration, exports, "
+            "supported builds, configuration, reflection or dynamic loading, and external invocation surfaces",
+            "Use production code and runtime wiring for current behavior",
+            "Use documents for product_intent and intent_delta, never to override reachable, non-dead "
+            "production behavior",
+            "Treat roles as a first-class discovery axis rather than an availability condition",
+            "Record version, platform, deployment, configuration, feature flag, license, plan, and "
+            "edition separately from roles and state",
+            "Treat old feature-map*.md files as non-authoritative leads only",
+        )
+
+    def test_exclusions_blocked_taxonomy_and_coverage_are_explicit(self) -> None:
+        self.assert_reference_clauses(
+            "Exclude third-party dependencies, version-control metadata, caches, build outputs, "
+            "coverage results, generated files, and large binaries from deep analysis by default",
+            "Still inspect manifests, lock files, build configuration, and deployment configuration",
+            "Every inventoried product surface receives exactly one terminal classification",
+            "For blocked items, record reason_category, affected_paths, affected_surfaces, roles, "
+            "domains, affected_claim_ids, evidence_chain_ids, attempted_static_alternatives, "
+            "residual_impact, and supporting_ids",
+        )
+        self.assert_enum_values(*EXPECTED_BLOCKED_REASONS)
+
+
+class EvidenceModelContract(ReferenceContractMixin, unittest.TestCase):
+    reference_path = EVIDENCE_MODEL_PATH
+
+    def test_structure_separates_evidence_responsibilities(self) -> None:
+        self.assert_reference_headings(
+            "Contents",
+            "Semantic feature identity and granularity",
+            "Primary containers",
+            "Feature and role records",
+            "Current behavior and product intent",
+            "Reachability, dead code, and chain coverage",
+            "State and confidence adjudication",
+            "Evidence hierarchy, conflicts, and sensitivity",
+        )
+
+    def test_feature_identity_containers_and_required_fields(self) -> None:
+        self.assert_reference_clauses(
+            "Identify a feature by role or system actor + product goal + business object + observable result",
+            "The smallest feature is an independently verifiable product behavior",
+            "Normalize the same product outcome across Web, API, CLI, SDK, and plugin channels into one feature",
+            "Preserve channel-specific entries, rules, failures, and implementation states as subdetails",
+            "Assign each feature or evidence item to exactly one primary container",
+            "Current feature tree contains reachable Implemented and Partially implemented functions",
+            "Non-current function register contains product-identified functions that are not currently usable",
+            "Isolated evidence register contains implementation or artifacts that do not establish an "
+            "independently verifiable product function",
+            "Every detailed feature records feature_id, name, feature_type, domain, roles, system_actor, "
+            "product_goal, business_object, observable_result, surfaces, state, confidence, "
+            "current_behavior, product_intent, intent_delta, production_reachability, "
+            "dead_code_assessment, chain_coverage, availability_conditions, paths, interactions, "
+            "data_state_effects, external_side_effects, evidence_groups, evidence_refs, "
+            "contrary_evidence_refs, coverage_refs, and unknowns",
+        )
+
+    def test_role_catalog_and_placeholder_lifecycle_are_first_class(self) -> None:
+        self.assert_reference_clauses(
+            "The role catalog records role_id, name, actor_type, responsibilities, goals, permissions, "
+            "data_scope, accessible_domains, common_features, distinct_features, evidence_refs, "
+            "placeholder, and investigation_status",
+            "Create a stable placeholder role when a material role or permission branch is proven but "
+            "the actor remains unidentified",
+            "Keep a placeholder separate from generic users, administrators, and system actors",
+            "After focused role investigation, keep confidence Low while the actor remains unidentified",
+            "When evidence identifies the actor, supersede or merge the placeholder and invalidate "
+            "dependent role matrices, feature splits, statistics, and rendered sections before recomputing them",
+        )
+
+    def test_reachability_chain_state_and_confidence_rules_are_complete(self) -> None:
+        self.assert_reference_clauses(
+            "Every detailed feature has exactly eight chain_coverage stages",
+            "Each stage is exactly SUPPORTED, NOT_APPLICABLE, MISSING, or UNKNOWN",
+            "Any material UNKNOWN stage prevents High confidence and enters deep research",
+            "Low confidence always enters deep research before final output",
+            "A code-versus-document mismatch is intent_delta rather than Uncertain or conflicting by itself",
+            "Availability conditions include version, platform, deployment, configuration, feature "
+            "flag, license, plan, and edition and remain separate from roles and feature state",
+        )
+        self.assert_enum_values(*EXPECTED_CHAIN_STAGES)
+        self.assert_enum_values(*EXPECTED_FEATURE_STATES)
+        self.assert_enum_values(*EXPECTED_CONFIDENCE_LEVELS)
+
+    def test_evidence_priority_hierarchy_conflicts_and_sensitivity(self) -> None:
+        self.assert_reference_clauses(
+            "Prioritize reachable production surface or runtime registration, production call chain "
+            "and runtime configuration, supported build, deployment, and availability conditions, "
+            "executable tests or contracts, product documents, then naming or structural inference",
+            "Every material feature claim has direct evidence or a named evidence group containing direct evidence",
+            "Give each canonical evidence reference one stable evidence_id and attach claim_ids without "
+            "duplicating the evidence record",
+            "An inherited interaction must share the same verified call chain and have no independent "
+            "state, permission, data, failure, or external-side-effect claim",
+            "Preserve both sides of comparable production conflicts and equal-authority product-intent conflicts",
+            "Every evidence path is relative to evidence_base and remote evidence is bound to the analyzed commit",
+            "Never copy secrets, tokens, keys, credentials, or personal data into evidence",
+        )
+
+    def test_opposite_evidence_semantics_are_absent(self) -> None:
+        normalized = normalize_prose(self.reference_text())
+        forbidden = (
+            r"documents? (?:override|replace|supersede) .*current_behavior",
+            r"roles? (?:are|is) (?:only|just|merely) .*availability condition",
+            r"low confidence .*skip(?:s)? deep research",
+            r"test-only evidence .*establishes? .*current function",
+            r"(?:merge|combine) (?:web|api|cli|sdk|plugin).*different product outcome",
+            r"(?:may|can|must) copy .*?(?:secrets|tokens|keys|credentials|personal data).*evidence",
+        )
+        for pattern in forbidden:
+            with self.subTest(pattern=pattern):
+                self.assertNotRegex(normalized, re.compile(pattern))
+
+
+class FeatureMapReferenceQualityContract(unittest.TestCase):
+    def test_reference_files_exist_and_have_compact_contents(self) -> None:
+        for path in (ANALYSIS_PROTOCOL_PATH, DISCOVERY_PLAYBOOK_PATH, EVIDENCE_MODEL_PATH):
+            with self.subTest(path=path.relative_to(ROOT)):
+                text = read_required(path)
+                lines = text.splitlines()
+                self.assertGreater(len(lines), 100)
+                self.assertEqual(lines[0], f"# {path.stem.replace('-', ' ').title()}")
+                self.assertEqual(lines[2], "## Contents")
+                self.assertGreaterEqual(len(re.findall(r"^- \[[^]]+\]\(#[^)]+\)$", text, re.MULTILINE)), 7)
+                self.assertNotRegex(text, re.compile(r"\b(?:TODO|TBD)\b", re.IGNORECASE))
 
 
 class FeatureMapSkillContract(unittest.TestCase):
@@ -431,6 +779,140 @@ class FeatureMapSkillMutationContract(unittest.TestCase):
             f"{skill_text}\nRecord packet identifiers consistently.\n",
             self.checker_methods,
         )
+
+
+class FeatureMapReferenceMutationContract(unittest.TestCase):
+    """Prove reference checks reject omissions and opposite semantics, not unrelated prose."""
+
+    def run_checker(
+        self,
+        contract_class: type[unittest.TestCase],
+        reference_path: Path,
+        reference_text: str,
+        method_names: tuple[str, ...],
+    ) -> unittest.TestResult:
+        original_read = read_required
+
+        def read_override(path: Path) -> str:
+            if path == reference_path:
+                return reference_text
+            return original_read(path)
+
+        result = unittest.TestResult()
+        with mock.patch(f"{__name__}.read_required", side_effect=read_override):
+            for method_name in method_names:
+                contract_class(method_name).run(result)
+        self.assertEqual(result.errors, [], "Mutation checks must fail by assertion, not error")
+        return result
+
+    def assert_checker_rejects(
+        self,
+        contract_class: type[unittest.TestCase],
+        reference_path: Path,
+        reference_text: str,
+        method_names: tuple[str, ...],
+    ) -> None:
+        result = self.run_checker(
+            contract_class, reference_path, reference_text, method_names
+        )
+        self.assertGreater(len(result.failures), 0, "MUTATION_UNDETECTED")
+
+    def assert_checker_accepts(
+        self,
+        contract_class: type[unittest.TestCase],
+        reference_path: Path,
+        reference_text: str,
+        method_names: tuple[str, ...],
+    ) -> None:
+        result = self.run_checker(
+            contract_class, reference_path, reference_text, method_names
+        )
+        self.assertEqual(result.failures, [])
+
+    def test_mutation_rejects_omitted_address_separation(self) -> None:
+        text = read_required(ANALYSIS_PROTOCOL_PATH)
+        mutated, replacements = re.subn(
+            r"Keep project_source, analysis_root, session_root, output_path, and evidence_base.*?"
+            r"normalized addresses",
+            "Keep normalized addresses",
+            text,
+            count=1,
+            flags=re.DOTALL,
+        )
+        self.assertEqual(replacements, 1, "Address-separation mutation must change the reference")
+        self.assert_checker_rejects(
+            AnalysisProtocolContract,
+            ANALYSIS_PROTOCOL_PATH,
+            mutated,
+            ("test_address_and_snapshot_contract_is_complete",),
+        )
+
+    def test_mutation_rejects_external_access_without_decision(self) -> None:
+        text = read_required(ANALYSIS_PROTOCOL_PATH)
+        mutated = text + "\nExternal source access does not require a user decision.\n"
+        self.assert_checker_rejects(
+            AnalysisProtocolContract,
+            ANALYSIS_PROTOCOL_PATH,
+            mutated,
+            ("test_opposite_or_unsafe_orchestration_semantics_are_absent",),
+        )
+
+    def test_mutation_rejects_omitted_discovery_surface(self) -> None:
+        text = read_required(DISCOVERY_PLAYBOOK_PATH)
+        self.assertIn("`webhook`", text)
+        self.assert_checker_rejects(
+            DiscoveryPlaybookContract,
+            DISCOVERY_PLAYBOOK_PATH,
+            text.replace("`webhook`", "webhook", 1),
+            ("test_two_direction_discovery_and_required_surfaces",),
+        )
+
+    def test_mutation_rejects_document_override_of_current_behavior(self) -> None:
+        text = read_required(EVIDENCE_MODEL_PATH)
+        mutated = text + "\nDocuments override established current_behavior.\n"
+        self.assert_checker_rejects(
+            EvidenceModelContract,
+            EVIDENCE_MODEL_PATH,
+            mutated,
+            ("test_opposite_evidence_semantics_are_absent",),
+        )
+
+    def test_mutation_rejects_omitted_feature_state(self) -> None:
+        text = read_required(EVIDENCE_MODEL_PATH)
+        self.assertIn("`Declared`", text)
+        self.assert_checker_rejects(
+            EvidenceModelContract,
+            EVIDENCE_MODEL_PATH,
+            text.replace("`Declared`", "Declared", 1),
+            ("test_reachability_chain_state_and_confidence_rules_are_complete",),
+        )
+
+    def test_mutation_checks_accept_unrelated_reference_prose(self) -> None:
+        cases = (
+            (
+                AnalysisProtocolContract,
+                ANALYSIS_PROTOCOL_PATH,
+                ("test_address_and_snapshot_contract_is_complete", "test_opposite_or_unsafe_orchestration_semantics_are_absent"),
+            ),
+            (
+                DiscoveryPlaybookContract,
+                DISCOVERY_PLAYBOOK_PATH,
+                ("test_two_direction_discovery_and_required_surfaces",),
+            ),
+            (
+                EvidenceModelContract,
+                EVIDENCE_MODEL_PATH,
+                ("test_reachability_chain_state_and_confidence_rules_are_complete", "test_opposite_evidence_semantics_are_absent"),
+            ),
+        )
+        for contract_class, path, methods in cases:
+            with self.subTest(path=path.relative_to(ROOT)):
+                self.assert_checker_accepts(
+                    contract_class,
+                    path,
+                    read_required(path) + "\nRecord identifiers consistently.\n",
+                    methods,
+                )
 
 
 if __name__ == "__main__":
