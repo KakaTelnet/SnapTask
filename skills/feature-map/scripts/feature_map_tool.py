@@ -937,7 +937,11 @@ def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, An
     if errors:
         raise ContractError("invalid initialized session: " + "; ".join(errors))
     owner_token = uuid.uuid4().hex
-    remote_root = Path(str(analysis_root)).resolve() if source_kind == "git" else None
+    remote_root = (
+        Path(str(analysis_root)).resolve()
+        if source_kind == "git" and analysis_root is not None
+        else None
+    )
     ownership = {
         "schema_version": SCHEMA_VERSION,
         "session_id": session["session_id"],
@@ -951,15 +955,7 @@ def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, An
         git_directory = remote_root / ".git"
         if not git_directory.is_dir():
             raise ContractError("temporary remote cleanup ownership requires a Git clone directory")
-        remote_stat = remote_root.stat()
-        git_stat = git_directory.stat()
-        ownership["remote_identity"] = {
-            "remote_device": remote_stat.st_dev,
-            "remote_inode": remote_stat.st_ino,
-            "git_device": git_stat.st_dev,
-            "git_inode": git_stat.st_ino,
-            "origin": redact_git_source(_read_git_origin(remote_root) or ""),
-        }
+        ownership["remote_identity"] = _remote_cleanup_identity(remote_root)
     atomic_write_json(root / SESSION_CLEANUP_OWNER_FILE, ownership)
     append_checkpoint(root, session)
     save_session(root, session)
@@ -2442,6 +2438,15 @@ def create_snapshot(request: Mapping[str, Any]) -> dict[str, Any]:
     remote_record = None
     if request.get("source_kind") == "git":
         remote_record = _validate_remote_access_check(request)
+        session_root = Path(addresses["session_root"])
+        if (session_root / SESSION_CLEANUP_OWNER_FILE).is_file():
+            with session_lock(session_root):
+                _register_remote_cleanup_owner(
+                    session_root,
+                    Path(addresses["analysis_root"]),
+                    str(addresses["project_source"]),
+                    Path(addresses["output_path"]),
+                )
     root = Path(addresses["analysis_root"])
     exclusions = request.get("exclusions", [])
     if not isinstance(exclusions, list) or not all(isinstance(item, str) for item in exclusions):
@@ -2907,6 +2912,67 @@ def _validate_feature(payload: Any) -> list[str]:
             errors.append(f"{prefix}.evidence_refs: expected array")
     errors.extend(_array_item_type_errors(payload, "interactions", Mapping))
     errors.extend(_array_item_type_errors(payload, "evidence_groups", Mapping))
+    structured_fields = {
+        "inputs": (
+            ("input_id", str),
+            ("name", str),
+            ("source", str),
+            ("required", bool),
+            ("evidence_refs", list),
+        ),
+        "dependencies": (
+            ("dependency_id", str),
+            ("name", str),
+            ("relationship", str),
+            ("evidence_refs", list),
+        ),
+        "non_functional_characteristics": (
+            ("characteristic_id", str),
+            ("category", str),
+            ("scope", str),
+            ("current_characteristic", str),
+            ("product_intent", str),
+            ("intent_delta", str),
+            ("metric_or_constraint", str),
+            ("validation", str),
+            ("state", str),
+            ("evidence_refs", list),
+            ("unknowns", list),
+        ),
+    }
+    for field, required_fields in structured_fields.items():
+        records = payload.get(field, [])
+        if not isinstance(records, list):
+            errors.append(f"{field}: expected array")
+            continue
+        id_field = required_fields[0][0]
+        seen_ids: set[str] = set()
+        for index, record in enumerate(records):
+            prefix = f"{field}[{index}]"
+            if not isinstance(record, Mapping):
+                errors.append(f"{prefix}: expected object")
+                continue
+            for record_field, expected_type in required_fields:
+                value = record.get(record_field)
+                if expected_type is str and (not isinstance(value, str) or not value):
+                    errors.append(f"{prefix}.{record_field}: expected non-empty string")
+                elif expected_type is bool and not isinstance(value, bool):
+                    errors.append(f"{prefix}.{record_field}: expected boolean")
+                elif expected_type is list and (
+                    not isinstance(value, list)
+                    or not all(isinstance(item, str) and item for item in value)
+                ):
+                    errors.append(f"{prefix}.{record_field}: expected non-empty string array")
+            record_id = record.get(id_field)
+            if isinstance(record_id, str):
+                if record_id in seen_ids:
+                    errors.append(f"{prefix}.{id_field}: duplicate")
+                seen_ids.add(record_id)
+            evidence_refs = record.get("evidence_refs")
+            if isinstance(evidence_refs, list) and not evidence_refs:
+                errors.append(f"{prefix}.evidence_refs: requires evidence")
+            if field == "non_functional_characteristics" and record.get("state") not in FEATURE_STATES:
+                errors.append(f"{prefix}.state: expected a recognized feature state")
     return errors
 
 
@@ -4477,6 +4543,31 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                 for evidence_id in condition.get("evidence_refs", []):
                     require_reverse(evidence_id, claim_id, f"{prefix}.availability_conditions")
                 register_forward(claim_id, condition.get("evidence_refs"))
+            for field, id_field, claim_segment in (
+                ("inputs", "input_id", "input"),
+                ("dependencies", "dependency_id", "dependency"),
+                (
+                    "non_functional_characteristics",
+                    "characteristic_id",
+                    "nfr",
+                ),
+            ):
+                for record_index, record in enumerate(feature.get(field, [])):
+                    if not isinstance(record, Mapping):
+                        continue
+                    record_id = record.get(id_field)
+                    if not isinstance(record_id, str) or not record_id:
+                        continue
+                    claim_id = f"{feature_id}:{claim_segment}:{record_id}"
+                    valid_claim_ids.add(claim_id)
+                    evidence_refs = record.get("evidence_refs")
+                    for evidence_id in evidence_refs if isinstance(evidence_refs, list) else []:
+                        require_reverse(
+                            evidence_id,
+                            claim_id,
+                            f"{prefix}.{field}[{record_index}]",
+                        )
+                    register_forward(claim_id, evidence_refs)
 
     current_feature_ids = {
         feature_id
@@ -5144,10 +5235,6 @@ def _feature_detail_lines(
         for packet in packet_findings
         for hypothesis in packet.get("excluded_hypotheses", [])
     ]
-    independent_claims = [
-        claim for interaction in interactions for claim in interaction.get("independent_claims", [])
-    ]
-    related_features: list[str] = []
     scalar_fields = (
         ("Feature type", "feature_type"),
         ("Domain", "domain"),
@@ -5186,7 +5273,7 @@ def _feature_detail_lines(
                 "chain_stage": chain_by_stage.get("trigger-and-preconditions"),
             },
         ),
-        ("Inputs", independent_claims),
+        ("Inputs", feature.get("inputs")),
         (
             "Outputs and observable results",
             {
@@ -5229,7 +5316,7 @@ def _feature_detail_lines(
                 "availability_conditions": feature.get("availability_conditions"),
             },
         ),
-        ("Related and dependent functions", related_features),
+        ("Related and dependent functions", feature.get("dependencies")),
         (
             "Implementation, test, contract, and product evidence",
             {
@@ -5513,26 +5600,28 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
     non_functional_rows = [
         (
             feature.get("feature_id"),
-            {
-                "domain": feature.get("domain"),
-                "surfaces": feature.get("surfaces"),
-                "availability_conditions": feature.get("availability_conditions"),
-            },
-            feature.get("current_behavior"),
-            feature.get("product_intent"),
-            feature.get("intent_delta"),
-            {"state": feature.get("state"), "confidence": feature.get("confidence")},
-            feature.get("evidence_refs"),
-            feature.get("unknowns"),
+            characteristic.get("characteristic_id"),
+            characteristic.get("category"),
+            characteristic.get("scope"),
+            characteristic.get("current_characteristic"),
+            characteristic.get("product_intent"),
+            characteristic.get("intent_delta"),
+            characteristic.get("metric_or_constraint"),
+            characteristic.get("validation"),
+            characteristic.get("state"),
+            characteristic.get("evidence_refs"),
+            characteristic.get("unknowns"),
         )
         for feature in all_features
+        for characteristic in feature.get("non_functional_characteristics", [])
+        if isinstance(characteristic, Mapping)
     ]
     lines.extend(
         _markdown_table(
             (
-                "Feature ID", "Scope", "Current characteristic",
-                "Documented commitment or intent", "Delta", "State", "Evidence",
-                "Unverified areas",
+                "Feature ID", "Characteristic ID", "Category", "Scope",
+                "Current characteristic", "Documented commitment or intent", "Delta",
+                "Metric or constraint", "Validation", "State", "Evidence", "Unverified areas",
             ),
             non_functional_rows,
         )
@@ -6037,6 +6126,68 @@ def _validated_session_cleanup_owner(session_root: Path) -> dict[str, Any]:
     return owner
 
 
+def _remote_cleanup_identity(remote_root: Path) -> dict[str, Any]:
+    git_directory = remote_root / ".git"
+    try:
+        remote_stat = remote_root.stat()
+        git_stat = git_directory.stat()
+    except OSError as exc:
+        raise ContractError("registered remote_root identity cannot be read") from exc
+    return {
+        "remote_device": remote_stat.st_dev,
+        "remote_inode": remote_stat.st_ino,
+        "git_device": git_stat.st_dev,
+        "git_inode": git_stat.st_ino,
+        "origin": redact_git_source(_read_git_origin(remote_root) or ""),
+    }
+
+
+def _register_remote_cleanup_owner(
+    session_root: Path,
+    remote_root: Path,
+    project_source: str,
+    output_path: Path,
+) -> None:
+    """Bind an acquired temporary clone to the existing pre-clone session."""
+    root = Path(session_root).resolve()
+    remote = Path(remote_root).resolve(strict=True)
+    output = Path(output_path).resolve()
+    session = load_session(root)
+    owner = _validated_session_cleanup_owner(root)
+    focus = session.get("focus_lock")
+    if not isinstance(focus, MutableMapping) or focus.get("source_kind") != "git":
+        raise ContractError("remote cleanup registration requires a Git bootstrap session")
+    if focus.get("project_source") != project_source:
+        raise ContractError("remote cleanup registration source does not match session focus")
+    if not _is_managed_clone(remote) or not (remote / ".git").is_dir():
+        raise ContractError("remote cleanup registration requires a managed temporary clone")
+    origin = _read_git_origin(remote)
+    if origin is None or redact_git_source(origin) != project_source:
+        raise ContractError("remote cleanup registration origin does not match project source")
+    if output == remote or _is_within(output, remote):
+        raise ContractError("output_path must not be inside temporary remote analysis_root")
+    identity = _remote_cleanup_identity(remote)
+    registered_root = owner.get("remote_root")
+    if registered_root is not None:
+        if registered_root != str(remote) or owner.get("remote_identity") != identity:
+            raise ContractError("session ownership is already bound to a different remote_root")
+        return
+    for field in ("analysis_root", "evidence_base"):
+        if focus.get(field) not in {None, str(remote)}:
+            raise ContractError(f"session focus {field} conflicts with acquired remote_root")
+    if Path(str(focus.get("output_path"))).resolve() != output:
+        raise ContractError("snapshot output_path does not match session focus")
+    updated_owner = dict(owner)
+    updated_owner["remote_root"] = str(remote)
+    updated_owner["remote_identity"] = identity
+    focus["analysis_root"] = str(remote)
+    focus["evidence_base"] = str(remote)
+    _touch_session(session)
+    atomic_write_json(root / SESSION_CLEANUP_OWNER_FILE, updated_owner)
+    append_checkpoint(root, session)
+    save_session(root, session)
+
+
 def _validate_remote_cleanup_owner(
     remote_root: Path, session_owner: Mapping[str, Any]
 ) -> None:
@@ -6045,18 +6196,7 @@ def _validate_remote_cleanup_owner(
     git_directory = remote_root / ".git"
     if not git_directory.is_dir():
         raise ContractError("registered remote_root is not a temporary Git clone")
-    try:
-        remote_stat = remote_root.stat()
-        git_stat = git_directory.stat()
-    except OSError as exc:
-        raise ContractError("registered remote_root identity cannot be read") from exc
-    expected_identity = {
-        "remote_device": remote_stat.st_dev,
-        "remote_inode": remote_stat.st_ino,
-        "git_device": git_stat.st_dev,
-        "git_inode": git_stat.st_ino,
-        "origin": redact_git_source(_read_git_origin(remote_root) or ""),
-    }
+    expected_identity = _remote_cleanup_identity(remote_root)
     if session_owner.get("remote_identity") != expected_identity:
         raise ContractError("remote_root identity does not match the session ownership record")
 

@@ -4345,6 +4345,86 @@ class RenderLintCleanupContract(unittest.TestCase):
 
         self.assertNotIn("feature-billing", dependency_line)
 
+    def test_RenderCompleteness_inputs_and_dependencies_use_only_structured_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            snapshot = self.snapshot(root)
+            graph = packet_graph_graph()
+            feature = graph["current_features"][0]
+            feature["interactions"][0]["independent_claims"] = [
+                "unrelated interaction-side-effect claim"
+            ]
+            feature["interactions"][0]["evidence_refs"] = ["evidence-1"]
+            feature["inputs"] = [
+                {
+                    "input_id": "input-report-id",
+                    "name": "Report identifier",
+                    "source": "route parameter",
+                    "required": True,
+                    "evidence_refs": ["evidence-1"],
+                }
+            ]
+            feature["dependencies"] = [
+                {
+                    "dependency_id": "dependency-authorization",
+                    "name": "Authorization check",
+                    "relationship": "required before report loading",
+                    "evidence_refs": ["evidence-1"],
+                }
+            ]
+            graph["canonical_evidence"][0]["claim_ids"].extend(
+                [
+                    "feature-1:input:input-report-id",
+                    "feature-1:dependency:dependency-authorization",
+                ]
+            )
+            self.assertEqual(self.tool.validate_graph(graph, packet_graph_session(status="ACCEPTED")), [])
+
+            detail = self.tool.render_markdown(snapshot, graph).split(
+                "## Detailed feature map", 1
+            )[1].split("## Cross-cutting product functions", 1)[0]
+            input_line = next(line for line in detail.splitlines() if line.startswith("- Inputs:"))
+            dependency_line = next(
+                line
+                for line in detail.splitlines()
+                if line.startswith("- Related and dependent functions:")
+            )
+
+            self.assertIn("input-report-id", input_line)
+            self.assertNotIn("unrelated interaction-side-effect claim", input_line)
+            self.assertIn("dependency-authorization", dependency_line)
+
+    def test_RenderCompleteness_unsupported_semantics_are_explicitly_non_applicable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            graph = packet_graph_graph()
+            graph["current_features"][0]["interactions"][0]["independent_claims"] = [
+                "interaction claim is not an input"
+            ]
+            graph["current_features"][0]["interactions"][0]["evidence_refs"] = [
+                "evidence-1"
+            ]
+
+            text = self.tool.render_markdown(self.snapshot(root), graph)
+        detail = text.split("## Detailed feature map", 1)[1].split(
+            "## Cross-cutting product functions", 1
+        )[0]
+        non_functional = text.split("## Non-functional product characteristics", 1)[1].split(
+            "## Non-current functions and isolated evidence", 1
+        )[0]
+        input_line = next(line for line in detail.splitlines() if line.startswith("- Inputs:"))
+        dependency_line = next(
+            line
+            for line in detail.splitlines()
+            if line.startswith("- Related and dependent functions:")
+        )
+
+        self.assertIn("Not applicable", input_line)
+        self.assertNotIn("interaction claim is not an input", input_line)
+        self.assertIn("Not applicable", dependency_line)
+        self.assertNotIn("feature-1", non_functional)
+        self.assertIn("Not applicable", non_functional)
+
     def test_RenderCompleteness_cross_cutting_and_non_functional_sections_index_supported_records(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -4356,6 +4436,25 @@ class RenderLintCleanupContract(unittest.TestCase):
             feature["product_intent"] = "Reports must preserve tenant isolation."
             feature["intent_delta"] = "tenant-isolation-validation-gap"
             feature["unknowns"] = ["cross-tenant negative case"]
+            feature["non_functional_characteristics"] = [
+                {
+                    "characteristic_id": "nfr-tenant-isolation",
+                    "category": "security",
+                    "scope": "report data access",
+                    "current_characteristic": "Tenant filters are applied before report lookup.",
+                    "product_intent": "Cross-tenant report access must be denied.",
+                    "intent_delta": "negative-case-not-validated",
+                    "metric_or_constraint": "zero cross-tenant disclosures",
+                    "validation": "static authorization call-chain inspection",
+                    "state": "Implemented",
+                    "evidence_refs": ["evidence-1"],
+                    "unknowns": ["cross-tenant runtime negative case"],
+                }
+            ]
+            graph["canonical_evidence"][0]["claim_ids"].append(
+                "feature-1:nfr:nfr-tenant-isolation"
+            )
+            self.assertEqual(self.tool.validate_graph(graph, packet_graph_session(status="ACCEPTED")), [])
 
             text = self.tool.render_markdown(snapshot, graph)
             cross_cutting = text.split("## Cross-cutting product functions", 1)[1].split(
@@ -4377,8 +4476,104 @@ class RenderLintCleanupContract(unittest.TestCase):
                 "Unverified areas",
             ):
                 self.assertIn(label, non_functional)
-            self.assertIn("tenant-isolation-validation-gap", non_functional)
-            self.assertIn("cross-tenant negative case", non_functional)
+            self.assertIn("nfr-tenant-isolation", non_functional)
+            self.assertIn("negative-case-not-validated", non_functional)
+            self.assertIn("cross-tenant runtime negative case", non_functional)
+            self.assertNotIn("Authorization applies report:read", non_functional)
+
+    def test_RenderCompleteness_structured_semantic_records_are_graph_validated(self) -> None:
+        invalid_cases = {
+            "inputs": {"unexpected": True},
+            "dependencies": {"unexpected": True},
+            "non_functional_characteristics": {"unexpected": True},
+        }
+        for field, value in invalid_cases.items():
+            graph = packet_graph_graph()
+            graph["current_features"][0][field] = value
+            with self.subTest(field=field):
+                self.assertTrue(
+                    any(
+                        field in error
+                        for error in self.tool.validate_graph(
+                            graph, packet_graph_session(status="ACCEPTED")
+                        )
+                    )
+                )
+
+        graph = packet_graph_graph()
+        graph["current_features"][0]["inputs"] = [
+            {
+                "input_id": "input-report-id",
+                "name": "Report identifier",
+                "source": "route parameter",
+                "required": True,
+                "evidence_refs": ["missing-evidence"],
+            }
+        ]
+        self.assertTrue(
+            any(
+                "unknown canonical evidence" in error
+                for error in self.tool.validate_graph(
+                    graph, packet_graph_session(status="ACCEPTED")
+                )
+            )
+        )
+
+    def test_RenderLintCleanup_git_preclone_bootstrap_registers_remote_at_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="feature-map-remote-") as temp_dir:
+            root = Path(temp_dir)
+            session_root = root / "session"
+            output_parent = root / "maps"
+            output_parent.mkdir()
+            output = output_parent / "feature-map.md"
+            source = "https://example.invalid/org/repo.git"
+            bootstrap = {
+                "source_kind": "git",
+                "project_source": source,
+                "output_path": str(output),
+                "output_language": "English",
+                "requested_ref": None,
+            }
+
+            try:
+                session = self.tool.init_session(bootstrap, session_root)
+            except self.tool.ContractError as exc:
+                self.fail(f"pre-clone Git bootstrap must initialize before acquisition: {exc}")
+            self.assertIsNone(session["focus_lock"]["analysis_root"])
+            owner = self.tool.load_json(session_root / self.tool.SESSION_CLEANUP_OWNER_FILE)
+            self.assertIsNone(owner["remote_root"])
+
+            remote = root / "clone"
+            commit = create_git_repository(remote)
+            run_git(remote, "remote", "add", "origin", source)
+            snapshot = self.tool.create_snapshot(
+                {
+                    **bootstrap,
+                    "analysis_root": str(remote),
+                    "evidence_base": str(remote),
+                    "session_root": str(session_root),
+                    "temporary_analysis_root": True,
+                    "remote_access_check": {
+                        "argv": ["git", "ls-remote", source, "HEAD"],
+                        "source": source,
+                        "requested_ref": None,
+                        "exit_code": 0,
+                        "resolved_commit": commit,
+                    },
+                }
+            )
+
+            self.assertEqual(snapshot["commit_id"], commit)
+            registered = self.tool.load_json(
+                session_root / self.tool.SESSION_CLEANUP_OWNER_FILE
+            )
+            self.assertEqual(registered["remote_root"], str(remote.resolve()))
+            resumed = self.tool.load_session(session_root)
+            self.assertEqual(resumed["focus_lock"]["analysis_root"], str(remote.resolve()))
+            self.assertEqual(
+                self.tool.validate_cleanup_targets(session_root, remote, output),
+                [str(session_root.resolve()), str(remote.resolve())],
+            )
 
     def test_RenderCompleteness_snapshot_investigation_and_coverage_views_are_reconciled(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
