@@ -256,7 +256,13 @@
         "status",
         "session_id",
         "snapshot_id",
-        "artifact_revision"
+        "schema_version",
+        "producing_phase",
+        "decision_dependencies",
+        "task_dependencies",
+        "role_dependencies",
+        "artifact_revision",
+        "revision"
       ],
       "properties": {
         "artifact_id": {"type": "string", "minLength": 1},
@@ -266,10 +272,32 @@
         "snapshot_id": {
           "anyOf": [{"type": "null"}, {"type": "string", "minLength": 1}]
         },
+        "schema_version": {"const": 1},
+        "producing_phase": {
+          "type": "string",
+          "enum": [
+            "INPUT_CONFIRMATION",
+            "SNAPSHOT",
+            "GOVERNANCE",
+            "INVENTORY",
+            "INITIAL_RECONNAISSANCE",
+            "PRODUCT_MODEL",
+            "INVESTIGATION_PLANNING",
+            "DOMAIN_INVESTIGATION",
+            "NORMALIZATION",
+            "EVIDENCE_ADJUDICATION",
+            "DEEP_RESEARCH",
+            "OMISSION_AUDIT",
+            "FINAL_VALIDATION",
+            "RENDER",
+            "COMPLETE"
+          ]
+        },
         "artifact_revision": {"type": "integer", "minimum": 0},
-        "decision_dependencies": {"type": "array", "items": {"type": "string"}},
-        "task_dependencies": {"type": "array", "items": {"type": "string"}},
-        "role_dependencies": {"type": "array", "items": {"type": "string"}}
+        "decision_dependencies": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "task_dependencies": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "role_dependencies": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "revision": {"type": "integer", "minimum": 1}
       },
       "additionalProperties": true
     },

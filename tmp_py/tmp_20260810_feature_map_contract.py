@@ -169,6 +169,32 @@ EXPECTED_FEATURE_STATES = (
 
 EXPECTED_CONFIDENCE_LEVELS = ("High", "Medium", "Low")
 
+EXPECTED_DISCOVERY_SURFACES = (
+    "Web",
+    "admin",
+    "API",
+    "RPC/schema",
+    "webhook",
+    "CLI",
+    "SDK",
+    "plugin",
+    "job",
+    "event",
+    "consumer",
+    "notification",
+    "import/export",
+    "integration",
+    "permissions",
+    "flags",
+    "builds",
+    "versions",
+    "platforms",
+    "state machines",
+    "data effects",
+    "external effects",
+    "documents",
+)
+
 EXPECTED_CHAIN_STAGES = (
     "entry",
     "role-and-permission",
@@ -229,6 +255,22 @@ class ReferenceContractMixin:
         for value in values:
             with self.subTest(value=value):
                 self.assertRegex(text, rf"`{re.escape(value)}`")
+
+    def assert_table_first_column(self, header: str, values: tuple[str, ...]) -> None:
+        text = self.reference_text()
+        pattern = re.compile(
+            rf"^\| {re.escape(header)} \|.*\r?\n"
+            rf"^\| [-: ]+\|.*\r?\n"
+            rf"((?:^\|.*\r?\n)+)",
+            re.MULTILINE,
+        )
+        match = pattern.search(text)
+        self.assertIsNotNone(match, f"Missing Markdown table headed by {header}")
+        actual = tuple(
+            row.group(1)
+            for row in re.finditer(r"^\| `([^`]+)` \|", match.group(1), re.MULTILINE)
+        )
+        self.assertEqual(actual, values)
 
 
 class AnalysisProtocolContract(ReferenceContractMixin, unittest.TestCase):
@@ -358,31 +400,7 @@ class DiscoveryPlaybookContract(ReferenceContractMixin, unittest.TestCase):
             "configuration, and supported builds and traces toward a product actor, goal, business "
             "object, and observable result",
         )
-        self.assert_enum_values(
-            "Web",
-            "admin",
-            "API",
-            "RPC/schema",
-            "webhook",
-            "CLI",
-            "SDK",
-            "plugin",
-            "job",
-            "event",
-            "consumer",
-            "notification",
-            "import/export",
-            "integration",
-            "permissions",
-            "flags",
-            "builds",
-            "versions",
-            "platforms",
-            "state machines",
-            "data effects",
-            "external effects",
-            "documents",
-        )
+        self.assert_table_first_column("Surface", EXPECTED_DISCOVERY_SURFACES)
 
     def test_reachability_documents_roles_conditions_and_old_maps(self) -> None:
         self.assert_reference_clauses(
@@ -471,8 +489,8 @@ class EvidenceModelContract(ReferenceContractMixin, unittest.TestCase):
             "flag, license, plan, and edition and remain separate from roles and feature state",
         )
         self.assert_enum_values(*EXPECTED_CHAIN_STAGES)
-        self.assert_enum_values(*EXPECTED_FEATURE_STATES)
-        self.assert_enum_values(*EXPECTED_CONFIDENCE_LEVELS)
+        self.assert_table_first_column("State", EXPECTED_FEATURE_STATES)
+        self.assert_table_first_column("Confidence", EXPECTED_CONFIDENCE_LEVELS)
 
     def test_evidence_priority_hierarchy_conflicts_and_sensitivity(self) -> None:
         self.assert_reference_clauses(
@@ -859,11 +877,19 @@ class FeatureMapReferenceMutationContract(unittest.TestCase):
 
     def test_mutation_rejects_omitted_discovery_surface(self) -> None:
         text = read_required(DISCOVERY_PLAYBOOK_PATH)
-        self.assertIn("`webhook`", text)
+        mutated, replacements = re.subn(
+            r"^\| `webhook` \|.*\r?\n",
+            "",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(replacements, 1, "Webhook-rule mutation must remove the table row")
+        mutated += "\nThe label `webhook` remains available for prose examples.\n"
         self.assert_checker_rejects(
             DiscoveryPlaybookContract,
             DISCOVERY_PLAYBOOK_PATH,
-            text.replace("`webhook`", "webhook", 1),
+            mutated,
             ("test_two_direction_discovery_and_required_surfaces",),
         )
 
@@ -879,11 +905,19 @@ class FeatureMapReferenceMutationContract(unittest.TestCase):
 
     def test_mutation_rejects_omitted_feature_state(self) -> None:
         text = read_required(EVIDENCE_MODEL_PATH)
-        self.assertIn("`Declared`", text)
+        mutated, replacements = re.subn(
+            r"^\| `Declared` \|.*\r?\n",
+            "",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(replacements, 1, "Declared-state mutation must remove the table row")
+        mutated += "\nThe label `Declared` remains available for prose examples.\n"
         self.assert_checker_rejects(
             EvidenceModelContract,
             EVIDENCE_MODEL_PATH,
-            text.replace("`Declared`", "Declared", 1),
+            mutated,
             ("test_reachability_chain_state_and_confidence_rules_are_complete",),
         )
 

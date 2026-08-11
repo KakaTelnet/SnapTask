@@ -86,6 +86,11 @@ PHASES = (
     "RENDER",
     "COMPLETE",
 )
+ARTIFACT_DEPENDENCY_FIELDS = (
+    "decision_dependencies",
+    "task_dependencies",
+    "role_dependencies",
+)
 
 EVENT_KINDS = frozenset(
     {
@@ -598,6 +603,126 @@ def _string_array(value: Any, name: str) -> list[str]:
     return list(value)
 
 
+def _artifact_lineage_errors(
+    artifact: Mapping[str, Any],
+    session: Mapping[str, Any],
+    *,
+    prefix: str = "artifact",
+    expected_artifact_revision: int | None = None,
+    expected_producing_phase: str | None = None,
+) -> list[str]:
+    """Validate the complete lineage shared by every session artifact."""
+    if not isinstance(artifact, Mapping):
+        return [f"{prefix}: expected object"]
+    errors: list[str] = []
+    for field in ("artifact_id", "artifact_type", "status", "session_id"):
+        value = artifact.get(field)
+        if not isinstance(value, str) or not value:
+            errors.append(f"{prefix}.{field}: expected non-empty string")
+    if artifact.get("session_id") != session.get("session_id"):
+        errors.append(f"{prefix}.session_id: does not match session")
+
+    snapshot_id = artifact.get("snapshot_id")
+    if "snapshot_id" not in artifact or (
+        snapshot_id is not None and (not isinstance(snapshot_id, str) or not snapshot_id)
+    ):
+        errors.append(f"{prefix}.snapshot_id: expected non-empty string or null")
+    else:
+        session_snapshot = session.get("snapshot_id")
+        if session_snapshot is not None and snapshot_id != session_snapshot:
+            errors.append(f"{prefix}.snapshot_id: does not match session")
+        elif session_snapshot is None and artifact.get("artifact_type") != "snapshot":
+            errors.append(f"{prefix}.snapshot_id: bootstrap allows only snapshot artifacts")
+
+    schema_version = artifact.get("schema_version")
+    if (
+        not isinstance(schema_version, int)
+        or isinstance(schema_version, bool)
+        or schema_version != SCHEMA_VERSION
+    ):
+        errors.append(f"{prefix}.schema_version: expected {SCHEMA_VERSION}")
+
+    producing_phase = artifact.get("producing_phase")
+    if producing_phase not in PHASES:
+        errors.append(f"{prefix}.producing_phase: expected a recognized phase")
+    elif (
+        expected_producing_phase is not None
+        and producing_phase != expected_producing_phase
+    ):
+        errors.append(
+            f"{prefix}.producing_phase: expected current phase {expected_producing_phase}"
+        )
+
+    artifact_revision = artifact.get("artifact_revision")
+    if (
+        not isinstance(artifact_revision, int)
+        or isinstance(artifact_revision, bool)
+        or artifact_revision < 0
+    ):
+        errors.append(f"{prefix}.artifact_revision: expected non-negative integer")
+    elif (
+        expected_artifact_revision is not None
+        and artifact_revision != expected_artifact_revision
+    ):
+        errors.append(
+            f"{prefix}.artifact_revision: expected {expected_artifact_revision}"
+        )
+
+    revision = artifact.get("revision")
+    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
+        errors.append(f"{prefix}.revision: expected positive integer")
+
+    for field in ARTIFACT_DEPENDENCY_FIELDS:
+        value = artifact.get(field)
+        if not isinstance(value, list) or not all(
+            isinstance(item, str) and item for item in value
+        ):
+            errors.append(f"{prefix}.{field}: expected non-empty-string array")
+    return errors
+
+
+def _new_artifact_record(
+    session: Mapping[str, Any],
+    *,
+    artifact_id: str,
+    artifact_type: str,
+    status: str,
+    artifact_revision: int,
+    details: Mapping[str, Any] | None = None,
+    decision_dependencies: Sequence[str] = (),
+    task_dependencies: Sequence[str] = (),
+    role_dependencies: Sequence[str] = (),
+    revision: int = 1,
+) -> dict[str, Any]:
+    """Create one artifact through the canonical runtime lineage contract."""
+    record = _copy_json_object(details or {}, "artifact details")
+    record.update(
+        {
+            "artifact_id": artifact_id,
+            "artifact_type": artifact_type,
+            "status": status,
+            "session_id": session.get("session_id"),
+            "snapshot_id": session.get("snapshot_id"),
+            "schema_version": SCHEMA_VERSION,
+            "producing_phase": session.get("current_phase"),
+            "decision_dependencies": list(decision_dependencies),
+            "task_dependencies": list(task_dependencies),
+            "role_dependencies": list(role_dependencies),
+            "artifact_revision": artifact_revision,
+            "revision": revision,
+        }
+    )
+    errors = _artifact_lineage_errors(
+        record,
+        session,
+        expected_artifact_revision=artifact_revision,
+        expected_producing_phase=str(session.get("current_phase")),
+    )
+    if errors:
+        raise ContractError("invalid artifact lineage: " + "; ".join(errors))
+    return record
+
+
 def _session_lock_timeout() -> float:
     raw = os.environ.get("FEATURE_MAP_SESSION_LOCK_TIMEOUT", str(SESSION_LOCK_TIMEOUT_SECONDS))
     try:
@@ -770,11 +895,11 @@ def _artifact_matches(
     for artifact_id, artifact in registry.items():
         if not isinstance(artifact, Mapping) or artifact.get("artifact_type") != artifact_type:
             continue
+        if _artifact_lineage_errors(
+            artifact, session, prefix=f"artifact_registry.{artifact_id}"
+        ):
+            continue
         if artifact.get("status") == "INVALIDATED":
-            continue
-        if artifact.get("session_id") != session.get("session_id"):
-            continue
-        if artifact.get("snapshot_id") != session.get("snapshot_id"):
             continue
         if artifact.get("artifact_revision") != session.get("artifact_revision"):
             continue
@@ -1167,35 +1292,18 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
             raise ContractError(f"duplicate artifact_id: {artifact_id}")
         if session_snapshot is None and artifact.get("artifact_type") != "snapshot":
             raise PrerequisiteError("non-snapshot artifacts require an established snapshot")
-        artifact_revision = artifact.get("artifact_revision")
         expected_revision = int(session.get("artifact_revision", -1)) + 1
-        if (
-            not isinstance(artifact_revision, int)
-            or isinstance(artifact_revision, bool)
-            or artifact_revision != expected_revision
-        ):
-            raise ContractError(
-                f"artifact.artifact_revision must equal next session revision {expected_revision}"
-            )
-        for dependency_field in (
-            "decision_dependencies",
-            "task_dependencies",
-            "role_dependencies",
-        ):
-            artifact[dependency_field] = _string_array(
-                artifact.get(dependency_field, []), f"artifact.{dependency_field}"
-            )
-        revision = artifact.get("revision", 1)
-        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
-            raise ContractError("artifact.revision must be a positive integer")
-        producing_phase = artifact.get("producing_phase")
-        if producing_phase is not None and producing_phase not in PHASES:
-            raise ContractError("artifact.producing_phase must be a known phase")
+        lineage_errors = _artifact_lineage_errors(
+            artifact,
+            session,
+            expected_artifact_revision=expected_revision,
+            expected_producing_phase=str(session.get("current_phase")),
+        )
+        if lineage_errors:
+            raise ContractError("invalid artifact lineage: " + "; ".join(lineage_errors))
         if session_snapshot is None and artifact_snapshot is not None:
             if artifact.get("artifact_type") != "snapshot":
                 raise SnapshotDriftError("cannot bind session from a non-snapshot artifact")
-        artifact.setdefault("session_id", session.get("session_id"))
-        artifact["revision"] = revision
         artifact.setdefault("recorded_at", _utc_now())
         if session_snapshot is None and artifact_snapshot is not None:
             session["snapshot_id"] = artifact_snapshot
@@ -1350,14 +1458,14 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
         registry = session.get("artifact_registry")
         if not isinstance(registry, MutableMapping) or review_id in registry:
             raise ContractError(f"duplicate review_id: {review_id}")
-        review.update({"artifact_id": review_id, "artifact_type": "human_review", "status": "PENDING"})
-        review.setdefault("session_id", session.get("session_id"))
-        review.setdefault("snapshot_id", session.get("snapshot_id"))
-        review.setdefault("artifact_revision", int(session.get("artifact_revision", -1)) + 1)
-        review.setdefault("decision_dependencies", [])
-        review.setdefault("task_dependencies", [])
-        review.setdefault("role_dependencies", [])
-        registry[review_id] = review
+        registry[review_id] = _new_artifact_record(
+            session,
+            artifact_id=review_id,
+            artifact_type="human_review",
+            status="PENDING",
+            artifact_revision=int(session.get("artifact_revision", -1)) + 1,
+            details=review,
+        )
 
     elif kind == "human-review-recorded":
         review_id = _required_string(event, "review_id", "event")
@@ -3191,38 +3299,11 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
                 continue
             if artifact.get("artifact_id") != key:
                 errors.append(f"artifact_registry.{key}.artifact_id: does not match registry key")
-            for field in ("artifact_type", "status"):
-                value = artifact.get(field)
-                if not isinstance(value, str) or not value:
-                    errors.append(f"artifact_registry.{key}.{field}: expected non-empty string")
-            if artifact.get("session_id") != session_id:
-                errors.append(f"artifact_registry.{key}.session_id: does not match session")
-            if "snapshot_id" not in artifact or (
-                snapshot_id is not None and artifact.get("snapshot_id") != snapshot_id
-            ):
-                errors.append(f"artifact_registry.{key}.snapshot_id: does not match session")
-            artifact_revision = artifact.get("artifact_revision")
-            if (
-                not isinstance(artifact_revision, int)
-                or isinstance(artifact_revision, bool)
-                or artifact_revision < 0
-            ):
-                errors.append(
-                    f"artifact_registry.{key}.artifact_revision: expected non-negative integer"
+            errors.extend(
+                _artifact_lineage_errors(
+                    artifact, payload, prefix=f"artifact_registry.{key}"
                 )
-            for dependency_field in (
-                "decision_dependencies",
-                "task_dependencies",
-                "role_dependencies",
-            ):
-                dependencies = artifact.get(dependency_field)
-                if dependencies is not None and (
-                    not isinstance(dependencies, list)
-                    or not all(isinstance(item, str) for item in dependencies)
-                ):
-                    errors.append(
-                        f"artifact_registry.{key}.{dependency_field}: expected string array"
-                    )
+            )
     failures = payload.get("failure_registry")
     if isinstance(failures, Mapping):
         for key, failure in failures.items():
@@ -6711,10 +6792,13 @@ def _run_self_test() -> None:
                 "status": "VALID",
                 "session_id": valid_session["session_id"],
                 "snapshot_id": "snapshot-self-test",
+                "schema_version": SCHEMA_VERSION,
+                "producing_phase": "INVENTORY",
                 "artifact_revision": 0,
                 "decision_dependencies": [],
                 "task_dependencies": [],
                 "role_dependencies": [],
+                "revision": 1,
                 "invalidated": False,
                 **discovery_contract,
                 "digest": discovery_digest,
@@ -7269,22 +7353,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raise ContractError("; ".join(lint_errors))
                 _touch_session(session_payload)
                 metadata = graph_payload["metadata"]
-                session_payload["artifact_registry"]["linted-output"] = {
-                    "artifact_id": "linted-output",
-                    "artifact_type": "linted_output",
-                    "status": "LINTED",
-                    "session_id": session_payload["session_id"],
-                    "snapshot_id": snapshot_payload["snapshot_id"],
-                    "artifact_revision": session_payload["artifact_revision"],
-                    "graph_artifact_revision": metadata["artifact_revision"],
-                    "markdown_path": str(args.markdown.resolve()),
-                    "markdown_digest": _markdown_bytes_digest(markdown_bytes),
-                    "output_path": str(output_path),
-                    "decision_dependencies": [],
-                    "task_dependencies": [],
-                    "role_dependencies": [],
-                    "linted_at": _utc_now(),
-                }
+                session_payload["artifact_registry"]["linted-output"] = _new_artifact_record(
+                    session_payload,
+                    artifact_id="linted-output",
+                    artifact_type="linted_output",
+                    status="LINTED",
+                    artifact_revision=session_payload["artifact_revision"],
+                    details={
+                        "graph_artifact_revision": metadata["artifact_revision"],
+                        "markdown_path": str(args.markdown.resolve()),
+                        "markdown_digest": _markdown_bytes_digest(markdown_bytes),
+                        "output_path": str(output_path),
+                        "linted_at": _utc_now(),
+                    },
+                )
                 append_checkpoint(args.session_root, session_payload)
                 save_session(args.session_root, session_payload)
             print(

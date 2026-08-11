@@ -305,10 +305,13 @@ def packet_graph_session(*, status: str = "SUBMITTED") -> dict[str, object]:
             "status": "VALID",
             "session_id": "session-1",
             "snapshot_id": "snapshot-1",
+            "schema_version": 1,
+            "producing_phase": "INVENTORY",
             "artifact_revision": 0,
             "decision_dependencies": [],
             "task_dependencies": [],
             "role_dependencies": [],
+            "revision": 1,
             "invalidated": False,
             **discovery,
             "digest": hashlib.sha256(
@@ -800,6 +803,33 @@ class CliSchemaContract(unittest.TestCase):
             },
         )
 
+    def test_CliSchema_artifact_lineage_is_required_versioned_and_phase_bounded(self) -> None:
+        tool = load_tool()
+        session_schema = json.loads(SESSION_SCHEMA_PATH.read_text(encoding="utf-8"))
+        artifact = session_schema["$defs"]["artifact"]
+        self.assertEqual(
+            set(artifact["required"]),
+            {
+                "artifact_id",
+                "artifact_type",
+                "status",
+                "session_id",
+                "snapshot_id",
+                "schema_version",
+                "producing_phase",
+                "decision_dependencies",
+                "task_dependencies",
+                "role_dependencies",
+                "artifact_revision",
+                "revision",
+            },
+        )
+        self.assertEqual(artifact["properties"]["schema_version"]["const"], 1)
+        self.assertEqual(
+            set(artifact["properties"]["producing_phase"]["enum"]), set(tool.PHASES)
+        )
+        self.assertEqual(artifact["properties"]["revision"]["minimum"], 1)
+
     def test_CliSchema_session_validator_accepts_minimum_and_rejects_versions(self) -> None:
         tool = load_tool()
         session = packet_graph_session()
@@ -824,6 +854,46 @@ class CliSchemaContract(unittest.TestCase):
         for label, payload in invalid_cases.items():
             with self.subTest(label=label):
                 self.assertTrue(tool.validate_session(payload), label)
+
+    def test_CliSchema_session_validator_rejects_incomplete_or_invalid_artifact_lineage(self) -> None:
+        tool = load_tool()
+        session = minimal_session()
+        artifact = {
+            "artifact_id": "artifact-1",
+            "artifact_type": "inventory",
+            "status": "VALID",
+            "session_id": session["session_id"],
+            "snapshot_id": session["snapshot_id"],
+            "schema_version": 1,
+            "producing_phase": "INPUT_CONFIRMATION",
+            "decision_dependencies": [],
+            "task_dependencies": [],
+            "role_dependencies": [],
+            "artifact_revision": 0,
+            "revision": 1,
+        }
+        session["artifact_registry"] = {"artifact-1": artifact}
+        self.assertEqual(tool.validate_session(session), [])
+        cases = {
+            "missing schema_version": ("schema_version", None, True),
+            "boolean schema_version": ("schema_version", True, False),
+            "unsupported schema_version": ("schema_version", 2, False),
+            "missing producing_phase": ("producing_phase", None, True),
+            "unknown producing_phase": ("producing_phase", "RESEARCH", False),
+            "missing decision dependencies": ("decision_dependencies", None, True),
+            "missing task dependencies": ("task_dependencies", None, True),
+            "missing role dependencies": ("role_dependencies", None, True),
+            "missing revision": ("revision", None, True),
+        }
+        for label, (field, value, remove) in cases.items():
+            with self.subTest(label=label):
+                candidate = copy.deepcopy(session)
+                if remove:
+                    del candidate["artifact_registry"]["artifact-1"][field]
+                else:
+                    candidate["artifact_registry"]["artifact-1"][field] = value
+                errors = tool.validate_session(candidate)
+                self.assertTrue(any(f"artifact_registry.artifact-1.{field}" in error for error in errors), errors)
 
     def test_CliSchema_session_validator_reports_every_missing_top_level_field(self) -> None:
         tool = load_tool()
@@ -2160,10 +2230,13 @@ class SessionStateContract(unittest.TestCase):
                 "status": "VALID",
                 "session_id": session["session_id"],
                 "snapshot_id": session["snapshot_id"],
+                "schema_version": 1,
                 "artifact_revision": session["artifact_revision"] + 1,
                 "producing_phase": session["current_phase"],
                 "decision_dependencies": [],
                 "task_dependencies": [],
+                "role_dependencies": [],
+                "revision": 1,
                 **values,
             },
         }
@@ -2320,6 +2393,38 @@ class SessionStateContract(unittest.TestCase):
         with self.assertRaises(self.tool.ContractError):
             self.tool.record_event(minimal_session(), {"kind": "graph-mutated"})
 
+    def test_SessionState_human_review_artifact_uses_complete_current_phase_lineage(self) -> None:
+        session = minimal_session()
+        session["current_phase"] = "DEEP_RESEARCH"
+        self.tool.record_event(
+            session,
+            {
+                "kind": "human-review-requested",
+                "review": {"review_id": "review-1", "question": "Resolve the actor?"},
+            },
+        )
+        artifact = session["artifact_registry"]["review-1"]
+        self.assertEqual(
+            {field: artifact.get(field) for field in (
+                "schema_version",
+                "producing_phase",
+                "decision_dependencies",
+                "task_dependencies",
+                "role_dependencies",
+                "artifact_revision",
+                "revision",
+            )},
+            {
+                "schema_version": 1,
+                "producing_phase": "DEEP_RESEARCH",
+                "decision_dependencies": [],
+                "task_dependencies": [],
+                "role_dependencies": [],
+                "artifact_revision": 1,
+                "revision": 1,
+            },
+        )
+
     def test_SessionState_supersession_invalidates_decision_dependents(self) -> None:
         session = minimal_session()
         session["current_phase"] = "FINAL_VALIDATION"
@@ -2339,9 +2444,13 @@ class SessionStateContract(unittest.TestCase):
             "status": "VALID",
             "session_id": session["session_id"],
             "snapshot_id": session["snapshot_id"],
+            "schema_version": 1,
+            "producing_phase": "FINAL_VALIDATION",
             "artifact_revision": session["artifact_revision"],
             "decision_dependencies": ["decision-scope-1"],
             "task_dependencies": [],
+            "role_dependencies": [],
+            "revision": 1,
         }
         session["task_registry"]["task-1"] = complete_task(
             status="ACCEPTED", decision_dependencies=["decision-scope-1"]
@@ -2374,8 +2483,13 @@ class SessionStateContract(unittest.TestCase):
                 "status": "VALID",
                 "session_id": session["session_id"],
                 "snapshot_id": session["snapshot_id"],
+                "schema_version": 1,
+                "producing_phase": "INPUT_CONFIRMATION",
                 "artifact_revision": session["artifact_revision"],
+                "decision_dependencies": [],
+                "task_dependencies": [],
                 "role_dependencies": ["role-placeholder-1"],
+                "revision": 1,
             }
         affected = self.tool.invalidate_dependents(
             session,
@@ -2583,6 +2697,58 @@ class SessionHardeningRound1Contract(unittest.TestCase):
         }
         return session
 
+    def test_SessionHardening_artifact_recording_rejects_missing_invalid_or_mismatched_lineage(self) -> None:
+        session = self._ready_session()
+        session["current_phase"] = "INITIAL_RECONNAISSANCE"
+        artifact = {
+            "artifact_id": "recon-1",
+            "artifact_type": "reconnaissance",
+            "status": "ACCEPTED",
+            "session_id": session["session_id"],
+            "snapshot_id": session["snapshot_id"],
+            "schema_version": 1,
+            "producing_phase": "INITIAL_RECONNAISSANCE",
+            "decision_dependencies": [],
+            "task_dependencies": [],
+            "role_dependencies": [],
+            "artifact_revision": session["artifact_revision"] + 1,
+            "revision": 1,
+        }
+        cases = {
+            "missing schema_version": ("schema_version", None, True),
+            "boolean schema_version": ("schema_version", True, False),
+            "unsupported schema_version": ("schema_version", 2, False),
+            "missing producing_phase": ("producing_phase", None, True),
+            "unknown producing_phase": ("producing_phase", "RESEARCH", False),
+            "mismatched producing_phase": ("producing_phase", "PRODUCT_MODEL", False),
+            "missing decision dependencies": ("decision_dependencies", None, True),
+            "missing task dependencies": ("task_dependencies", None, True),
+            "missing role dependencies": ("role_dependencies", None, True),
+            "missing revision": ("revision", None, True),
+        }
+        for label, (field, value, remove) in cases.items():
+            with self.subTest(label=label):
+                candidate = copy.deepcopy(artifact)
+                if remove:
+                    del candidate[field]
+                else:
+                    candidate[field] = value
+                candidate_session = copy.deepcopy(session)
+                before = copy.deepcopy(candidate_session)
+                with self.assertRaises(self.tool.ContractError):
+                    self.tool.record_event(
+                        candidate_session,
+                        {"kind": "artifact-recorded", "artifact": candidate},
+                    )
+                self.assertEqual(candidate_session, before)
+
+        self.tool.record_event(
+            session, {"kind": "artifact-recorded", "artifact": artifact}
+        )
+        recorded = session["artifact_registry"]["recon-1"]
+        self.assertTrue(all(recorded[field] == value for field, value in artifact.items()))
+        self.assertIsInstance(recorded["recorded_at"], str)
+
     def test_SessionHardening_artifact_ids_and_missing_fields_cannot_unlock_any_gate(self) -> None:
         cases = (
             ("INITIAL_RECONNAISSANCE", "PRODUCT_MODEL", "reconnaissance", {"status": "ACCEPTED"}),
@@ -2615,7 +2781,14 @@ class SessionHardeningRound1Contract(unittest.TestCase):
                     {
                         "session_id": session["session_id"],
                         "snapshot_id": session["snapshot_id"],
+                        "status": required.get("status", "VALID"),
+                        "schema_version": 1,
+                        "producing_phase": current,
                         "artifact_revision": session["artifact_revision"],
+                        "decision_dependencies": [],
+                        "task_dependencies": [],
+                        "role_dependencies": [],
+                        "revision": 1,
                     }
                 )
                 self.assertEqual(self.tool.allowed_transition(session, target), [])
@@ -2751,11 +2924,13 @@ class SessionHardeningRound1Contract(unittest.TestCase):
             "status": "ACCEPTED",
             "session_id": session["session_id"],
             "snapshot_id": session["snapshot_id"],
+            "schema_version": 1,
             "artifact_revision": session["artifact_revision"] + 1,
             "producing_phase": "INITIAL_RECONNAISSANCE",
             "decision_dependencies": [],
             "task_dependencies": [],
             "role_dependencies": [],
+            "revision": 1,
         }
         for field, value in (
             ("session_id", "session-foreign"),
@@ -4913,7 +5088,26 @@ class RenderLintCleanupContract(unittest.TestCase):
             self.assertEqual(Path(str(snapshot["output_path"])).read_bytes(), rendered)
             session = self.tool.load_session(Path(str(snapshot["session_root"])))
             artifacts = list(session["artifact_registry"].values())
-            self.assertTrue(any(item.get("artifact_type") == "linted_output" and item.get("status") == "PUBLISHED_ATOMIC" for item in artifacts))
+            linted = next(item for item in artifacts if item.get("artifact_type") == "linted_output")
+            self.assertEqual(linted["status"], "PUBLISHED_ATOMIC")
+            self.assertEqual(
+                {field: linted.get(field) for field in (
+                    "schema_version",
+                    "producing_phase",
+                    "decision_dependencies",
+                    "task_dependencies",
+                    "role_dependencies",
+                    "revision",
+                )},
+                {
+                    "schema_version": 1,
+                    "producing_phase": "RENDER",
+                    "decision_dependencies": [],
+                    "task_dependencies": [],
+                    "role_dependencies": [],
+                    "revision": 1,
+                },
+            )
 
     def test_RenderLintCleanup_lint_failure_preserves_existing_output_and_publish_requires_exact_linted_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
