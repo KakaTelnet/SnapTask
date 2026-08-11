@@ -6171,12 +6171,15 @@ def _register_remote_cleanup_owner(
     if registered_root is not None:
         if registered_root != str(remote) or owner.get("remote_identity") != identity:
             raise ContractError("session ownership is already bound to a different remote_root")
-        return
     for field in ("analysis_root", "evidence_base"):
         if focus.get(field) not in {None, str(remote)}:
             raise ContractError(f"session focus {field} conflicts with acquired remote_root")
     if Path(str(focus.get("output_path"))).resolve() != output:
         raise ContractError("snapshot output_path does not match session focus")
+    if registered_root is not None and all(
+        focus.get(field) == str(remote) for field in ("analysis_root", "evidence_base")
+    ):
+        return
     updated_owner = dict(owner)
     updated_owner["remote_root"] = str(remote)
     updated_owner["remote_identity"] = identity

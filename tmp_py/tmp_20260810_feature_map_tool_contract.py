@@ -4575,6 +4575,95 @@ class RenderLintCleanupContract(unittest.TestCase):
                 [str(session_root.resolve()), str(remote.resolve())],
             )
 
+    def test_RenderLintCleanup_interrupted_remote_registration_recovers_on_identical_retry(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="feature-map-remote-") as temp_dir:
+            root = Path(temp_dir)
+            session_root = root / "session"
+            output_parent = root / "maps"
+            output_parent.mkdir()
+            output = output_parent / "feature-map.md"
+            source = "https://example.invalid/org/repo.git"
+            self.tool.init_session(
+                {
+                    "source_kind": "git",
+                    "project_source": source,
+                    "output_path": str(output),
+                    "output_language": "English",
+                    "requested_ref": None,
+                },
+                session_root,
+            )
+            remote = root / "clone"
+            create_git_repository(remote)
+            run_git(remote, "remote", "add", "origin", source)
+            checkpoint = session_root / "checkpoint.jsonl"
+            checkpoint_lines_before = checkpoint.read_bytes().splitlines()
+
+            with mock.patch.object(
+                self.tool,
+                "append_checkpoint",
+                side_effect=self.tool.ContractError("injected checkpoint interruption"),
+            ):
+                with self.assertRaisesRegex(
+                    self.tool.ContractError, "injected checkpoint interruption"
+                ):
+                    self.tool._register_remote_cleanup_owner(
+                        session_root, remote, source, output
+                    )
+
+            owner = self.tool.load_json(
+                session_root / self.tool.SESSION_CLEANUP_OWNER_FILE
+            )
+            self.assertEqual(owner["remote_root"], str(remote.resolve()))
+            interrupted_session = self.tool.load_session(session_root)
+            self.assertIsNone(interrupted_session["focus_lock"]["analysis_root"])
+            self.assertEqual(checkpoint.read_bytes().splitlines(), checkpoint_lines_before)
+            self.assertFalse(
+                (remote / ".git" / "feature-map-cleanup-owner.json").exists()
+            )
+            self.assertEqual(run_git(remote, "status", "--porcelain=v1").stdout, "")
+
+            self.tool._register_remote_cleanup_owner(session_root, remote, source, output)
+
+            recovered = self.tool.load_session(session_root)
+            self.assertEqual(
+                recovered["focus_lock"]["analysis_root"], str(remote.resolve())
+            )
+            self.assertEqual(
+                recovered["focus_lock"]["evidence_base"], str(remote.resolve())
+            )
+            checkpoint_lines_after = checkpoint.read_bytes().splitlines()
+            self.assertEqual(len(checkpoint_lines_after), len(checkpoint_lines_before) + 1)
+            checkpoint_record = json.loads(checkpoint_lines_after[-1].decode("utf-8"))
+            checkpoint_session = self.tool._checkpoint_session(checkpoint_record)
+            self.assertIsNotNone(checkpoint_session)
+            self.assertEqual(
+                checkpoint_session["focus_lock"]["analysis_root"],
+                str(remote.resolve()),
+            )
+            self.assertFalse(
+                (remote / ".git" / "feature-map-cleanup-owner.json").exists()
+            )
+            self.assertEqual(run_git(remote, "status", "--porcelain=v1").stdout, "")
+
+            other = root / "other-clone"
+            create_git_repository(other)
+            run_git(other, "remote", "add", "origin", source)
+            with self.assertRaisesRegex(
+                self.tool.ContractError, "different remote_root"
+            ):
+                self.tool._register_remote_cleanup_owner(
+                    session_root, other, source, output
+                )
+            unchanged_owner = self.tool.load_json(
+                session_root / self.tool.SESSION_CLEANUP_OWNER_FILE
+            )
+            self.assertEqual(unchanged_owner["remote_root"], str(remote.resolve()))
+            self.assertFalse(
+                (other / ".git" / "feature-map-cleanup-owner.json").exists()
+            )
+            self.assertEqual(run_git(other, "status", "--porcelain=v1").stdout, "")
+
     def test_RenderCompleteness_snapshot_investigation_and_coverage_views_are_reconciled(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
