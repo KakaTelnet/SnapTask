@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import ast
+import json
 import re
 import unittest
 from pathlib import Path
@@ -19,6 +21,18 @@ DISCOVERY_PLAYBOOK_PATH = (
     ROOT / "skills" / "feature-map" / "references" / "discovery-playbook.md"
 )
 EVIDENCE_MODEL_PATH = ROOT / "skills" / "feature-map" / "references" / "evidence-model.md"
+DIALOGUE_STATE_MACHINE_PATH = (
+    ROOT / "skills" / "feature-map" / "references" / "dialogue-state-machine.md"
+)
+INVESTIGATION_CONTRACT_PATH = (
+    ROOT / "skills" / "feature-map" / "references" / "investigation-contract.md"
+)
+OUTPUT_CONTRACT_PATH = (
+    ROOT / "skills" / "feature-map" / "references" / "output-contract.md"
+)
+TOOL_PATH = ROOT / "skills" / "feature-map" / "scripts" / "feature_map_tool.py"
+SESSION_SCHEMA_PATH = ROOT / "skills" / "feature-map" / "scripts" / "session.schema.json"
+GRAPH_SCHEMA_PATH = ROOT / "skills" / "feature-map" / "scripts" / "feature_graph.schema.json"
 
 EXPECTED_FRONTMATTER = """name: feature-map
 description: Use when mapping, inventorying, discovering, or documenting all product functionality in an existing local directory or Git repository, especially when roles, channels, runtime wiring, evidence, feature states, confidence, or coverage must be reconciled into one Markdown feature map."""
@@ -215,6 +229,221 @@ EXPECTED_BLOCKED_REASONS = (
     "UNAVAILABLE_EXTERNAL_SOURCE",
 )
 
+EXPECTED_FOCUS_FIELDS = (
+    "objective",
+    "project_source",
+    "source_kind",
+    "requested_ref",
+    "analysis_root",
+    "session_root",
+    "snapshot_identity",
+    "snapshot_stable",
+    "output_path",
+    "evidence_base",
+    "output_language",
+    "confirmed_scope",
+    "explicit_non_goals",
+    "permission_boundaries",
+    "protocol_version",
+    "input_resolution",
+)
+
+EXPECTED_DECISION_FIELDS = (
+    "decision_id",
+    "decision_key",
+    "question",
+    "original_answer",
+    "conclusion",
+    "affected_phases",
+    "decision_dependencies",
+    "revision",
+    "valid",
+    "confirmed_at",
+    "supersedes_decision_id",
+)
+
+EXPECTED_ARTIFACT_FIELDS = (
+    "artifact_id",
+    "artifact_type",
+    "status",
+    "session_id",
+    "snapshot_id",
+    "schema_version",
+    "producing_phase",
+    "decision_dependencies",
+    "task_dependencies",
+    "role_dependencies",
+    "artifact_revision",
+    "revision",
+)
+
+EXPECTED_TASK_FIELDS = (
+    "task_id",
+    "session_id",
+    "snapshot_id",
+    "protocol_version",
+    "status",
+    "task_type",
+    "assigned_subagent_id",
+    "creation_reason",
+    "priority",
+    "independence_group",
+    "blinded_from_task_ids",
+    "business_domain",
+    "business_objects",
+    "target_roles",
+    "assigned_investigation_item_ids",
+    "processed_investigation_item_ids",
+    "invalidated_investigation_item_ids",
+    "assigned_product_surfaces",
+    "relevant_states_entities",
+    "channels",
+    "neighboring_domain_interfaces",
+    "explicit_exclusions",
+    "primary_scope",
+    "authorized_lookup_scope",
+    "prohibited_scope",
+    "permissions",
+    "decision_dependencies",
+    "correction_count",
+    "invalidated",
+)
+
+EXPECTED_PACKET_FIELDS = (
+    "schema_version",
+    "protocol_version",
+    "packet_id",
+    "session_id",
+    "snapshot_id",
+    "task_id",
+    "task_summary",
+    "investigation_question",
+    "starting_evidence_refs",
+    "new_evidence_refs",
+    "processed_investigation_items",
+    "roles",
+    "candidate_functions",
+    "isolated_capabilities",
+    "referrals",
+    "permission_requests",
+    "boundary_observations",
+    "excluded_hypotheses",
+    "conclusion",
+    "remaining_unknowns",
+    "coverage",
+    "suggested_state",
+    "suggested_confidence",
+    "primary_scope",
+    "authorized_lookup_scope",
+    "prohibited_scope",
+    "permissions",
+    "commands_observed",
+    "forbidden_action_declarations",
+    "independence_group",
+    "blinded_from_task_ids",
+    "artifact_revision",
+    "subagent_id",
+    "discovered_surface_ids",
+    "discovery_evidence_refs",
+)
+
+EXPECTED_TASK_STATUSES = (
+    "PLANNED",
+    "READY",
+    "RUNNING",
+    "WAITING_PERMISSION",
+    "SUBMITTED",
+    "CORRECTION_REQUESTED",
+    "REFERRED",
+    "ACCEPTED",
+    "BLOCKED",
+)
+
+EXPECTED_INVESTIGATION_TERMINALS = (
+    "MAPPED",
+    "TECHNICAL_ONLY",
+    "DEPRECATED",
+    "EXCLUDED",
+    "BLOCKED",
+    "UNRESOLVED",
+)
+
+EXPECTED_PRIMARY_CONTAINERS = (
+    "CURRENT_FEATURE",
+    "NON_CURRENT_FUNCTION",
+    "ISOLATED_EVIDENCE",
+)
+
+EXPECTED_HIGH_IMPACT_RISKS = (
+    "authorization-and-tenant-isolation",
+    "money-or-billing",
+    "irreversible-data-operations",
+    "security-and-privacy",
+    "critical-approval",
+    "major-external-state-transitions",
+)
+
+EXPECTED_OUTPUT_SECTIONS = (
+    "Document identity",
+    "Project snapshot",
+    "Scope and boundaries",
+    "Method and evidence rules",
+    "State and confidence legend",
+    "Product overview",
+    "Role and permission map",
+    "Product-surface map",
+    "Feature overview",
+    "Detailed feature map",
+    "Cross-cutting product functions",
+    "Non-functional product characteristics",
+    "Non-current functions and isolated evidence",
+    "Investigation and validation record",
+    "Coverage report",
+    "Evidence index",
+)
+
+EXPECTED_FEATURE_FIELDS = (
+    "feature_id",
+    "name",
+    "feature_type",
+    "domain",
+    "roles",
+    "system_actor",
+    "product_goal",
+    "business_object",
+    "observable_result",
+    "surfaces",
+    "state",
+    "confidence",
+    "current_behavior",
+    "product_intent",
+    "intent_delta",
+    "production_reachability",
+    "dead_code_assessment",
+    "chain_coverage",
+    "availability_conditions",
+    "paths",
+    "interactions",
+    "data_state_effects",
+    "external_side_effects",
+    "evidence_groups",
+    "evidence_refs",
+    "contrary_evidence_refs",
+    "coverage_refs",
+    "unknowns",
+)
+
+EXPECTED_EVIDENCE_FIELDS = (
+    "evidence_id",
+    "snapshot_id",
+    "path",
+    "symbol",
+    "line_start",
+    "line_end",
+    "evidence_type",
+    "claim_ids",
+)
+
 
 def read_required(path: Path) -> str:
     if not path.is_file():
@@ -231,6 +460,33 @@ def split_skill(text: str) -> tuple[str, str]:
 
 def normalize_prose(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def read_python_constant(path: Path, name: str) -> object:
+    tree = ast.parse(read_required(path), filename=str(path))
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(isinstance(target, ast.Name) and target.id == name for target in node.targets):
+            continue
+        value = node.value
+        if (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id == "frozenset"
+            and len(value.args) == 1
+            and not value.keywords
+        ):
+            return frozenset(ast.literal_eval(value.args[0]))
+        return ast.literal_eval(value)
+    raise AssertionError(f"Missing Python constant {name} in {path.relative_to(ROOT)}")
+
+
+def read_json_object(path: Path) -> dict[str, object]:
+    payload = json.loads(read_required(path))
+    if not isinstance(payload, dict):
+        raise AssertionError(f"Expected JSON object: {path.relative_to(ROOT)}")
+    return payload
 
 
 class ReferenceContractMixin:
@@ -522,9 +778,368 @@ class EvidenceModelContract(ReferenceContractMixin, unittest.TestCase):
                 self.assertNotRegex(normalized, re.compile(pattern))
 
 
+class DialogueStateMachineContract(ReferenceContractMixin, unittest.TestCase):
+    reference_path = DIALOGUE_STATE_MACHINE_PATH
+
+    def test_structure_separates_cross_turn_responsibilities(self) -> None:
+        self.assert_reference_headings(
+            "Contents",
+            "Session authority and bootstrap",
+            "Focus lock and decision register",
+            "One pending question",
+            "Per-turn protocol",
+            "Phase transitions",
+            "Supersession and targeted invalidation",
+            "Artifact lineage and recovery",
+        )
+
+    def test_session_bootstrap_focus_and_fresh_agent_recovery(self) -> None:
+        self.assert_reference_clauses(
+            "Create the bootstrap session with session-init as soon as project_source is available; "
+            "unresolved optional input remains represented by pending_question",
+            "Across turns, session.json and checkpoint.jsonl, not conversation memory, are authoritative",
+            "A fresh Agent runs session-resume, validates the snapshot, then runs session-status and "
+            "session-next before interpreting or acting",
+            "Restore focus_lock, current_phase, decisions, pending_question, task_registry, artifact_registry, "
+            "degradations, and invalidations from the session",
+            "Retain valid permission and external-access decisions and resolved task permissions; never ask "
+            "the same valid decision again",
+        )
+        self.assert_table_first_column("Focus field", EXPECTED_FOCUS_FIELDS)
+
+    def test_decisions_one_question_and_per_turn_protocol(self) -> None:
+        self.assert_table_first_column("Decision field", EXPECTED_DECISION_FIELDS)
+        self.assert_reference_clauses(
+            "Allow at most one pending_question and record question-opened before asking the user",
+            "When pending_question exists, interpret the next user answer only against its decision_key and prompt",
+            "Load only the active phase references and a bounded graph slice for the active domain or task",
+            "Perform exactly one action returned or permitted by session-next, persist it with session-record, "
+            "then run session-checkpoint before every response",
+            "A response never precedes its checkpoint",
+        )
+
+    def test_legal_phase_order_and_transition_gates(self) -> None:
+        self.assert_table_first_column("Phase", EXPECTED_PHASES)
+        self.assert_reference_clauses(
+            "session-transition permits only the exact next phase in canonical order",
+            "A pending_question blocks every phase transition",
+            "PRODUCT_MODEL requires an ACCEPTED reconnaissance artifact",
+            "NORMALIZATION requires a CLOSED investigation_plan artifact",
+            "OMISSION_AUDIT requires every low-confidence, conflict, and required high-impact task to be ACCEPTED",
+            "FINAL_VALIDATION requires a comparative omission_audit with outcome CLEAR",
+            "RENDER requires snapshot_stable true and a VALID feature_graph",
+            "COMPLETE requires linted_output with status PUBLISHED_ATOMIC",
+        )
+
+    def test_supersession_invalidation_and_artifact_lineage_are_targeted(self) -> None:
+        self.assert_table_first_column("Artifact field", EXPECTED_ARTIFACT_FIELDS)
+        self.assert_reference_clauses(
+            "A conflicting answer does not silently replace a valid decision; ask whether to supersede it",
+            "Record decision-superseded with the current valid decision ID, create a new revision, and invalidate "
+            "only artifacts and tasks whose declared dependencies match the superseded decision",
+            "Snapshot drift invalidates snapshot-dependent artifacts and tasks; never combine snapshots",
+            "Do not restart from conversation recall or discard unrelated valid decisions",
+            "schema_version is exactly 1, producing_phase is the current canonical phase, and revision and "
+            "artifact_revision are explicit",
+            "Invalidated artifacts and tasks are never consumed by later phases",
+        )
+
+    def test_opposite_cross_turn_semantics_are_absent(self) -> None:
+        normalized = normalize_prose(self.reference_text())
+        forbidden = (
+            r"conversation memory (?:is|remains|becomes) authoritative",
+            r"(?:may|can|must) ask (?:more than|multiple) .*pending questions",
+            r"respond before .*session-checkpoint",
+            r"(?:restart|reset) (?:the )?(?:whole|entire) analysis .*conversation",
+            r"invalidated artifacts? (?:may|can|must) be (?:read|consumed|reused)",
+            r"producing_phase (?:may|can|must) (?:differ|not match) .*current",
+        )
+        for pattern in forbidden:
+            with self.subTest(pattern=pattern):
+                self.assertNotRegex(normalized, re.compile(pattern))
+
+
+class InvestigationContract(ReferenceContractMixin, unittest.TestCase):
+    reference_path = INVESTIGATION_CONTRACT_PATH
+
+    def test_structure_separates_investigation_responsibilities(self) -> None:
+        self.assert_reference_headings(
+            "Contents",
+            "Reconnaissance and planning",
+            "Investigation-item ownership",
+            "Main-Agent task contract",
+            "Subagent packet contract",
+            "Permissions and hard boundaries",
+            "Task lifecycle, referrals, and waves",
+            "Low-confidence and independent research",
+            "Human review and omission audit",
+            "Convergence",
+        )
+
+    def test_reconnaissance_precedes_semantic_fanout(self) -> None:
+        self.assert_reference_clauses(
+            "After deterministic inventory, dispatch exactly one reconnaissance Subagent before any ordinary "
+            "domain Subagent",
+            "Reconnaissance covers candidate products, roles, domains, surfaces, integrations, flags, and system capabilities",
+            "Trace at least one representative end-to-end chain for every candidate domain",
+            "The main Agent compares the reconnaissance packet with deterministic inventory before deciding fanout",
+            "A small monolith may use zero ordinary domain Subagents after reconnaissance",
+            "The main Agent sizes and partitions tasks by product semantics, never by file count or directory layout",
+        )
+
+    def test_investigation_items_have_runtime_ownership_and_terminals(self) -> None:
+        self.assert_table_first_column("Item terminal", EXPECTED_INVESTIGATION_TERMINALS)
+        self.assert_table_first_column("Primary container", EXPECTED_PRIMARY_CONTAINERS)
+        self.assert_reference_clauses(
+            "Every investigation item has exactly one owner_task_id",
+            "Every item records item_id, item_type, owner_task_id, terminal_classification, primary_container, and primary_id",
+            "Secondary tasks may contribute evidence but never replace the primary owner",
+            "A BLOCKED item records the complete blocked-impact taxonomy and supporting IDs",
+        )
+
+    def test_task_and_packet_shapes_match_current_runtime(self) -> None:
+        self.assert_table_first_column("Task field", EXPECTED_TASK_FIELDS)
+        self.assert_table_first_column("Packet field", EXPECTED_PACKET_FIELDS)
+        self.assert_reference_clauses(
+            "Task protocol_version is exactly 1.0 and every task belongs to the current session_id and snapshot_id",
+            "Packet schema_version is exactly 1 and protocol_version is exactly 1.0",
+            "A packet reports suggested_state and suggested_confidence only; the main Agent assigns global feature IDs "
+            "and makes every final state and confidence judgment",
+            "validate-packet rejects missing fields, cross-snapshot evidence, unauthorized paths or commands, and "
+            "evidence outside primary_scope or authorized_lookup_scope",
+            "Every referral emitted by a packet has classification PENDING_MAIN until the main Agent classifies it",
+        )
+
+    def test_subagent_permissions_and_execution_prohibitions_are_exact(self) -> None:
+        self.assert_reference_clauses(
+            "Subagents cannot build, test, start services, install dependencies, or execute repository or project scripts",
+            "Subagents cannot contact the user, expand semantic or read scope, mutate the analyzed source or shared graph, "
+            "spawn nested workers, or access an external source without an approved decision",
+            "The main Agent mediates every permission request and is the only Agent that asks the user",
+            "commands_observed contains only static-read, filesystem-observation, or git-local-read commands inside "
+            "primary_scope or authorized_lookup_scope and outside prohibited_scope",
+            "A boundary clue becomes a PENDING_MAIN referral and boundary_observation rather than an implicit scope expansion",
+            "Unauthorized reads, external access, execution, or writes invalidate the packet and create a failure record",
+        )
+
+    def test_lifecycle_referrals_waves_and_convergence_match_runtime(self) -> None:
+        self.assert_table_first_column("Task status", EXPECTED_TASK_STATUSES)
+        self.assert_reference_clauses(
+            "Legal task transitions are PLANNED to READY; READY to RUNNING or REFERRED; RUNNING to SUBMITTED, "
+            "WAITING_PERMISSION, or REFERRED; WAITING_PERMISSION to RUNNING or BLOCKED; SUBMITTED to ACCEPTED or "
+            "CORRECTION_REQUESTED; CORRECTION_REQUESTED to SUBMITTED; and REFERRED to ACCEPTED or BLOCKED",
+            "ACCEPTED and BLOCKED are terminal task statuses",
+            "Allow one structured packet correction; a second invalid packet blocks the task, and repartitioning creates a new task",
+            "Run dynamic waves: plan, dispatch, validate structurally, review semantically, merge accepted packets, "
+            "classify referrals, update ownership, and replan until convergence",
+            "Every referral closes as ASSIGNED, NEW_TASK, MAIN_OWNED, DUPLICATE, OUT_OF_SCOPE, or NOT_PRODUCT",
+        )
+
+    def test_research_conflict_high_impact_and_blinding_rules(self) -> None:
+        self.assert_table_first_column("Risk category", EXPECTED_HIGH_IMPACT_RISKS)
+        self.assert_reference_clauses(
+            "Every Low-confidence claim enters focused deep research before final output",
+            "Every material direct production-evidence conflict receives two independent investigations",
+            "For a high-impact function without a direct conflict, the main Agent records whether a second independent "
+            "investigation is required, the applicable risk category, and the rationale",
+            "Independent tasks receive the same snapshot_id, bounded investigation_question, and raw evidence scope, "
+            "but each blinded_from_task_ids list prevents exposure to the other packet or conclusion",
+            "The main Agent validates packets separately before comparison and adjudication",
+        )
+
+    def test_human_review_and_independent_two_pass_omission_audit(self) -> None:
+        self.assert_reference_clauses(
+            "Only after required deep research is exhausted may unresolved Low-confidence findings request human review",
+            "Human review is non-blocking by default; continue to omission audit and output unless an approved "
+            "HUMAN_REVIEW_BLOCKING decision says to wait",
+            "An omission-audit Agent that did not participate in primary synthesis performs two independent passes",
+            "Blind discovery receives the stable snapshot, analysis scope, and omission-audit contract without the draft graph",
+            "Comparative audit receives the independent candidate inventory and validated draft graph without the main Agent's reasoning",
+            "Material audit findings reopen the relevant investigation phase and never enter final Markdown directly",
+            "Omission audit never substitutes for required conflict or high-impact independent investigation",
+        )
+
+    def test_opposite_or_unsafe_investigation_semantics_are_absent(self) -> None:
+        normalized = normalize_prose(self.reference_text())
+        forbidden = (
+            r"reconnaissance (?:is|remains) optional",
+            r"(?:partition|size|split) tasks by (?:file count|directory layout)",
+            r"subagents (?:may|can|must) (?:build|test|run tests|start services|install dependencies|execute repository or project scripts)",
+            r"subagents (?:may|can|must) (?:contact the user|expand .*scope|mutate .*shared graph|spawn nested workers)",
+            r"low-confidence .*skip .*deep research",
+            r"(?:one|a single) investigation suffices for .*material .*conflict",
+            r"omission audit (?:replaces|substitutes for) .*independent investigation",
+            r"human review (?:is|remains|must be) blocking by default",
+        )
+        for pattern in forbidden:
+            with self.subTest(pattern=pattern):
+                self.assertNotRegex(normalized, re.compile(pattern))
+
+
+class OutputContract(ReferenceContractMixin, unittest.TestCase):
+    reference_path = OUTPUT_CONTRACT_PATH
+
+    def test_structure_separates_output_responsibilities(self) -> None:
+        self.assert_reference_headings(
+            "Contents",
+            "Exact section order",
+            "Document identity, snapshot, and scope",
+            "Product model and primary containers",
+            "Detailed feature records",
+            "Roles, surfaces, and cross-cutting views",
+            "Investigation, review, and snapshot records",
+            "Coverage reconciliation and blocked impacts",
+            "Canonical evidence index",
+            "Rendering and chat response",
+        )
+
+    def test_exact_sixteen_section_order(self) -> None:
+        self.assert_table_first_column("Section", EXPECTED_OUTPUT_SECTIONS)
+        self.assert_reference_clauses(
+            "Render these sixteen second-level sections exactly once and in this order",
+            "The current feature tree, non-current function register, and isolated evidence register are mutually exclusive",
+        )
+
+    def test_detailed_feature_fields_match_graph_and_rendered_contract(self) -> None:
+        self.assert_table_first_column("Feature field", EXPECTED_FEATURE_FIELDS)
+        self.assert_reference_clauses(
+            "Every current and non-current feature renders all stored feature fields plus entries and channels, trigger "
+            "and preconditions, inputs, outputs and observable results, normal flow, branches, failures, and boundaries, "
+            "page interaction, permissions and business rules, role and channel differences, related and dependent "
+            "functions, rejected hypotheses, and residual unknowns",
+            "Render all eight chain_coverage stages with stage, rating, material, evidence_refs, and rationale",
+            "Explain a non-applicable detail explicitly instead of leaving a required field blank",
+        )
+
+    def test_roles_surfaces_containers_and_indexes_reference_primary_records(self) -> None:
+        self.assert_reference_clauses(
+            "The role catalog includes responsibilities, goals, permissions, data_scope, accessible_domains, "
+            "common_features, distinct_features, evidence_refs, placeholder, and investigation_status",
+            "The product-surface map assigns every surface_id exactly one terminal_classification and one terminal reference",
+            "The role-by-domain and domain-by-surface indexes reference current feature IDs, non-current feature IDs, "
+            "or isolated investigation-item IDs without duplicating primary records",
+            "Feature overview contains only current_features; non_current_functions and isolated_evidence appear only in "
+            "their separate full registers",
+        )
+
+    def test_investigation_review_snapshot_and_coverage_reconcile(self) -> None:
+        self.assert_reference_clauses(
+            "Record reconnaissance, accepted investigation packets, reachability and dead-code research, deep research, "
+            "conflict research, omission audit, rejected hypotheses, permissions, commands_observed, external-source "
+            "decisions, and human_review_requests with status and blocking state",
+            "Record snapshot_id, snapshot kind, manifest digest, Git or non-Git identity fields, stable-at-start status, "
+            "and the final stability check",
+            "Coverage reconciles primary_container_counts, feature_count, evidence_count, surface_counts, blocked_counts, "
+            "discovered_surface_ids, and discovery_source_refs with the rendered body and indexes",
+            "Report role-by-domain, domain-by-surface, terminal, feature-type, state, confidence, reachability, intent-delta, "
+            "chain-stage, placeholder-role, dynamic-validation, external-evidence, subagent, omission-audit, and review outcomes",
+            "Every blocked impact lists item ID, reason_category, affected_paths, affected_surfaces, roles, domains, "
+            "affected_claim_ids, evidence_chain_ids, attempted_static_alternatives, residual_impact, and supporting_ids",
+        )
+
+    def test_canonical_evidence_index_and_final_chat_shape(self) -> None:
+        self.assert_table_first_column("Evidence field", EXPECTED_EVIDENCE_FIELDS)
+        self.assert_reference_clauses(
+            "Store each canonical evidence reference exactly once in canonical_evidence",
+            "Evidence paths are relative to evidence_base and every claim link uses claim_ids rather than duplicating evidence rows",
+            "Lint rejects a missing or duplicate evidence-index row, count mismatch, placeholder, sensitive pattern, "
+            "section-order change, or draft that differs from deterministic rendering",
+            "Final chat returns only output_path, feature counts, and a concise coverage summary",
+            "Do not repeat the Markdown document in chat",
+        )
+
+    def test_opposite_or_duplicate_output_semantics_are_absent(self) -> None:
+        normalized = normalize_prose(self.reference_text())
+        forbidden = (
+            r"duplicate canonical evidence",
+            r"(?:current feature tree|feature overview) (?:may|can|must) include isolated evidence",
+            r"(?:omit|skip) .*chain_coverage",
+            r"final chat (?:may|can|must) repeat .*markdown",
+            r"(?:cannot|does not|doesn't) guarantee completeness",
+            r"no completeness guarantee",
+        )
+        for pattern in forbidden:
+            with self.subTest(pattern=pattern):
+                self.assertNotRegex(normalized, re.compile(pattern))
+
+
+class FeatureMapExecutableReferenceAlignmentContract(unittest.TestCase):
+    def test_reference_field_lists_match_current_runtime_and_schemas(self) -> None:
+        session_schema = read_json_object(SESSION_SCHEMA_PATH)
+        session_defs = session_schema["$defs"]
+        self.assertIsInstance(session_defs, dict)
+        graph_schema = read_json_object(GRAPH_SCHEMA_PATH)
+        graph_defs = graph_schema["$defs"]
+        self.assertIsInstance(graph_defs, dict)
+
+        self.assertEqual(
+            set(EXPECTED_FOCUS_FIELDS),
+            set(read_python_constant(TOOL_PATH, "FOCUS_FIELDS")),
+        )
+        self.assertEqual(
+            EXPECTED_PHASES,
+            tuple(read_python_constant(TOOL_PATH, "PHASES")),
+        )
+        self.assertEqual(
+            EXPECTED_DECISION_FIELDS,
+            tuple(session_defs["decision"]["required"]),
+        )
+        self.assertEqual(
+            EXPECTED_ARTIFACT_FIELDS,
+            tuple(session_defs["artifact"]["required"]),
+        )
+        self.assertEqual(
+            EXPECTED_TASK_FIELDS,
+            tuple(read_python_constant(TOOL_PATH, "TASK_REQUIRED_FIELDS")),
+        )
+        self.assertEqual(
+            EXPECTED_TASK_FIELDS,
+            tuple(session_defs["task"]["required"]),
+        )
+        self.assertEqual(
+            EXPECTED_TASK_STATUSES,
+            tuple(session_defs["task"]["properties"]["status"]["enum"]),
+        )
+        self.assertEqual(
+            EXPECTED_PACKET_FIELDS,
+            tuple(read_python_constant(TOOL_PATH, "PACKET_REQUIRED_FIELDS")),
+        )
+        self.assertEqual(
+            EXPECTED_PACKET_FIELDS,
+            tuple(graph_defs["investigation_packet"]["required"]),
+        )
+        self.assertEqual(
+            set(EXPECTED_INVESTIGATION_TERMINALS),
+            set(read_python_constant(TOOL_PATH, "INVESTIGATION_TERMINALS")),
+        )
+        self.assertEqual(
+            set(EXPECTED_PRIMARY_CONTAINERS),
+            set(read_python_constant(TOOL_PATH, "PRIMARY_CONTAINERS")),
+        )
+        self.assertEqual(
+            EXPECTED_FEATURE_FIELDS,
+            tuple(read_python_constant(TOOL_PATH, "FEATURE_REQUIRED_FIELDS")),
+        )
+        self.assertEqual(
+            EXPECTED_FEATURE_FIELDS,
+            tuple(graph_defs["feature"]["required"]),
+        )
+        self.assertEqual(
+            EXPECTED_OUTPUT_SECTIONS,
+            tuple(read_python_constant(TOOL_PATH, "MARKDOWN_SECTION_TITLES")),
+        )
+
+
 class FeatureMapReferenceQualityContract(unittest.TestCase):
     def test_reference_files_exist_and_have_compact_contents(self) -> None:
-        for path in (ANALYSIS_PROTOCOL_PATH, DISCOVERY_PLAYBOOK_PATH, EVIDENCE_MODEL_PATH):
+        for path in (
+            ANALYSIS_PROTOCOL_PATH,
+            DISCOVERY_PLAYBOOK_PATH,
+            EVIDENCE_MODEL_PATH,
+            DIALOGUE_STATE_MACHINE_PATH,
+            INVESTIGATION_CONTRACT_PATH,
+            OUTPUT_CONTRACT_PATH,
+        ):
             with self.subTest(path=path.relative_to(ROOT)):
                 text = read_required(path)
                 lines = text.splitlines()
@@ -921,6 +1536,105 @@ class FeatureMapReferenceMutationContract(unittest.TestCase):
             ("test_reachability_chain_state_and_confidence_rules_are_complete",),
         )
 
+    def test_mutation_rejects_dialogue_focus_from_conversation_memory(self) -> None:
+        text = read_required(DIALOGUE_STATE_MACHINE_PATH)
+        mutated = text + "\nConversation memory is authoritative across turns.\n"
+        self.assert_checker_rejects(
+            DialogueStateMachineContract,
+            DIALOGUE_STATE_MACHINE_PATH,
+            mutated,
+            ("test_opposite_cross_turn_semantics_are_absent",),
+        )
+
+    def test_mutation_rejects_omitted_artifact_lineage_field(self) -> None:
+        text = read_required(DIALOGUE_STATE_MACHINE_PATH)
+        mutated, replacements = re.subn(
+            r"^\| `role_dependencies` \|.*\r?\n",
+            "",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(replacements, 1, "Lineage mutation must remove the table row")
+        mutated += "\nThe label `role_dependencies` remains available for prose examples.\n"
+        self.assert_checker_rejects(
+            DialogueStateMachineContract,
+            DIALOGUE_STATE_MACHINE_PATH,
+            mutated,
+            ("test_supersession_invalidation_and_artifact_lineage_are_targeted",),
+        )
+
+    def test_mutation_rejects_optional_reconnaissance(self) -> None:
+        text = read_required(INVESTIGATION_CONTRACT_PATH)
+        required = (
+            "After deterministic inventory, dispatch exactly one reconnaissance Subagent before any "
+            "ordinary domain Subagent"
+        )
+        self.assertIn(normalize_prose(required), normalize_prose(text))
+        mutated = text + "\nReconnaissance is optional.\n"
+        self.assert_checker_rejects(
+            InvestigationContract,
+            INVESTIGATION_CONTRACT_PATH,
+            mutated,
+            ("test_opposite_or_unsafe_investigation_semantics_are_absent",),
+        )
+
+    def test_mutation_rejects_omitted_packet_scope_observation(self) -> None:
+        text = read_required(INVESTIGATION_CONTRACT_PATH)
+        mutated, replacements = re.subn(
+            r"^\| `commands_observed` \|.*\r?\n",
+            "",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(replacements, 1, "Packet mutation must remove the table row")
+        mutated += "\nThe label `commands_observed` remains available for prose examples.\n"
+        self.assert_checker_rejects(
+            InvestigationContract,
+            INVESTIGATION_CONTRACT_PATH,
+            mutated,
+            ("test_task_and_packet_shapes_match_current_runtime",),
+        )
+
+    def test_mutation_rejects_subagent_execution_permission(self) -> None:
+        text = read_required(INVESTIGATION_CONTRACT_PATH)
+        mutated = text + "\nSubagents may run tests.\n"
+        self.assert_checker_rejects(
+            InvestigationContract,
+            INVESTIGATION_CONTRACT_PATH,
+            mutated,
+            ("test_opposite_or_unsafe_investigation_semantics_are_absent",),
+        )
+
+    def test_mutation_rejects_omitted_output_section(self) -> None:
+        text = read_required(OUTPUT_CONTRACT_PATH)
+        mutated, replacements = re.subn(
+            r"^\| `Evidence index` \|.*\r?\n",
+            "",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(replacements, 1, "Output mutation must remove the section row")
+        mutated += "\nThe phrase `Evidence index` remains available for prose examples.\n"
+        self.assert_checker_rejects(
+            OutputContract,
+            OUTPUT_CONTRACT_PATH,
+            mutated,
+            ("test_exact_sixteen_section_order",),
+        )
+
+    def test_mutation_rejects_duplicate_canonical_evidence(self) -> None:
+        text = read_required(OUTPUT_CONTRACT_PATH)
+        mutated = text + "\nDuplicate canonical evidence between feature sections.\n"
+        self.assert_checker_rejects(
+            OutputContract,
+            OUTPUT_CONTRACT_PATH,
+            mutated,
+            ("test_opposite_or_duplicate_output_semantics_are_absent",),
+        )
+
     def test_mutation_checks_accept_unrelated_reference_prose(self) -> None:
         cases = (
             (
@@ -937,6 +1651,21 @@ class FeatureMapReferenceMutationContract(unittest.TestCase):
                 EvidenceModelContract,
                 EVIDENCE_MODEL_PATH,
                 ("test_reachability_chain_state_and_confidence_rules_are_complete", "test_opposite_evidence_semantics_are_absent"),
+            ),
+            (
+                DialogueStateMachineContract,
+                DIALOGUE_STATE_MACHINE_PATH,
+                ("test_session_bootstrap_focus_and_fresh_agent_recovery", "test_opposite_cross_turn_semantics_are_absent"),
+            ),
+            (
+                InvestigationContract,
+                INVESTIGATION_CONTRACT_PATH,
+                ("test_reconnaissance_precedes_semantic_fanout", "test_opposite_or_unsafe_investigation_semantics_are_absent"),
+            ),
+            (
+                OutputContract,
+                OUTPUT_CONTRACT_PATH,
+                ("test_exact_sixteen_section_order", "test_opposite_or_duplicate_output_semantics_are_absent"),
             ),
         )
         for contract_class, path, methods in cases:
