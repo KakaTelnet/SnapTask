@@ -137,6 +137,8 @@ TASK_REQUIRED_FIELDS = (
     "business_objects",
     "target_roles",
     "assigned_investigation_item_ids",
+    "processed_investigation_item_ids",
+    "invalidated_investigation_item_ids",
     "assigned_product_surfaces",
     "relevant_states_entities",
     "channels",
@@ -155,6 +157,8 @@ TASK_ARRAY_FIELDS = (
     "business_objects",
     "target_roles",
     "assigned_investigation_item_ids",
+    "processed_investigation_item_ids",
+    "invalidated_investigation_item_ids",
     "assigned_product_surfaces",
     "relevant_states_entities",
     "channels",
@@ -324,6 +328,23 @@ INVESTIGATION_TERMINALS = {
     "UNRESOLVED",
 }
 PRIMARY_CONTAINERS = {"CURRENT_FEATURE", "NON_CURRENT_FUNCTION", "ISOLATED_EVIDENCE"}
+REACHABILITY_CHECKS = {
+    "production_callers",
+    "registration",
+    "exports",
+    "supported_builds",
+    "configuration",
+    "dynamic_loading",
+    "external_surfaces",
+}
+ISOLATED_ARTIFACT_TYPES = {
+    "TEST_ONLY",
+    "UNREACHABLE_CODE",
+    "UNREGISTERED_ASSET",
+    "TECHNICAL_ARTIFACT",
+    "DOCUMENT_ONLY",
+}
+ISOLATED_OUTCOMES = {"TECHNICAL_ONLY", "DEAD_CODE", "EXCLUDED", "UNRESOLVED"}
 
 FEATURE_REQUIRED_FIELDS = (
     "feature_id",
@@ -1166,6 +1187,7 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
         permission_id = _required_string(permission, "permission_id", "permission")
         task_id = _required_string(permission, "task_id", "permission")
         for field in (
+            "expected_decision_type",
             "action",
             "target",
             "purpose",
@@ -1175,6 +1197,10 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
             "evidence_dependency",
         ):
             _required_string(permission, field, "permission")
+        if permission["expected_decision_type"] not in {"PERMISSION", "EXTERNAL_ACCESS"}:
+            raise ContractError(
+                "permission.expected_decision_type must be PERMISSION or EXTERNAL_ACCESS"
+            )
         permission["scope"] = _string_array(permission.get("scope"), "permission.scope")
         if not permission["scope"]:
             raise ContractError("permission.scope must not be empty")
@@ -1214,8 +1240,15 @@ def record_event(session: MutableMapping[str, Any], event: Mapping[str, Any]) ->
             raise PrerequisiteError("permission resolution requires a WAITING_PERMISSION task")
         decision_id = _required_string(event, "decision_id", "event")
         decision = _valid_decision_by_id(session, decision_id)
-        if not isinstance(decision, Mapping) or decision.get("decision_type") != "PERMISSION":
-            raise ContractError("permission resolution requires a valid typed PERMISSION decision")
+        expected_decision_type = found.get("expected_decision_type")
+        if (
+            not isinstance(decision, Mapping)
+            or decision.get("decision_type") != expected_decision_type
+            or expected_decision_type not in {"PERMISSION", "EXTERNAL_ACCESS"}
+        ):
+            raise ContractError(
+                "permission resolution requires the requested typed authorization decision"
+            )
         for field in ("task_id", "action", "target", "scope"):
             if decision.get(field) != found.get(field):
                 raise ContractError(f"permission decision {field} does not match the request")
@@ -2784,16 +2817,7 @@ def _validate_feature(payload: Any) -> list[str]:
             if assessment.get("outcome") not in {"DEAD_CODE", "NOT_DEAD", "UNKNOWN"}:
                 errors.append("dead_code_assessment.outcome: expected a recognized outcome")
             checks = assessment.get("checks")
-            required_checks = {
-                "production_callers",
-                "registration",
-                "exports",
-                "supported_builds",
-                "configuration",
-                "dynamic_loading",
-                "external_surfaces",
-            }
-            if not isinstance(checks, Mapping) or set(checks) != required_checks or not all(
+            if not isinstance(checks, Mapping) or set(checks) != REACHABILITY_CHECKS or not all(
                 isinstance(value, bool) for value in checks.values()
             ):
                 errors.append("dead_code_assessment.checks: incomplete reachability search")
@@ -2852,6 +2876,17 @@ def _validate_task_contract(
         value = task.get(field)
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
             errors.append(f"{field}: expected string array")
+        elif len(value) != len(set(value)):
+            errors.append(f"{field}: duplicate item ID")
+    assigned_items = set(task.get("assigned_investigation_item_ids", []))
+    processed_items = set(task.get("processed_investigation_item_ids", []))
+    invalidated_items = set(task.get("invalidated_investigation_item_ids", []))
+    if not processed_items.issubset(assigned_items):
+        errors.append("processed_investigation_item_ids: item is not assigned")
+    if not invalidated_items.issubset(assigned_items):
+        errors.append("invalidated_investigation_item_ids: item is not assigned")
+    if processed_items.intersection(invalidated_items):
+        errors.append("investigation item cannot be both processed and invalidated")
     if not isinstance(task.get("permissions"), Mapping):
         errors.append("permissions: expected object")
     correction_count = task.get("correction_count")
@@ -2970,6 +3005,31 @@ def validate_session(payload: Mapping[str, Any]) -> list[str]:
                         errors.append(
                             f"task_registry.{key}.permissions.{permission_id}: invalid status"
                         )
+                    if permission.get("expected_decision_type") not in {
+                        "PERMISSION",
+                        "EXTERNAL_ACCESS",
+                    }:
+                        errors.append(
+                            f"task_registry.{key}.permissions.{permission_id}.expected_decision_type: "
+                            "expected PERMISSION or EXTERNAL_ACCESS"
+                        )
+                    requested_at = permission.get("requested_at")
+                    if not _is_datetime_string(requested_at):
+                        errors.append(
+                            f"task_registry.{key}.permissions.{permission_id}.requested_at: "
+                            "expected ISO 8601 date-time"
+                        )
+                    if permission.get("status") == "RESOLVED":
+                        if not _is_datetime_string(permission.get("resolved_at")):
+                            errors.append(
+                                f"task_registry.{key}.permissions.{permission_id}.resolved_at: "
+                                "expected ISO 8601 date-time"
+                            )
+                        if permission.get("outcome") not in {"APPROVED", "DENIED"}:
+                            errors.append(
+                                f"task_registry.{key}.permissions.{permission_id}.outcome: "
+                                "expected APPROVED or DENIED"
+                            )
                     decision_id = permission.get("decision_id")
                     if "decision_id" in permission and (
                         not isinstance(decision_id, str) or not decision_id
@@ -3158,6 +3218,24 @@ def _normalized_evidence_path(value: Any) -> str | None:
     return "/".join(parts)
 
 
+def _normalized_command_cwd(value: Any) -> str | None:
+    if value == ".":
+        return "."
+    normalized = _normalized_evidence_path(value)
+    if normalized is None or value != normalized or "\\" in value:
+        return None
+    return normalized
+
+
+def _resolve_command_read_target(cwd: str, value: Any) -> str | None:
+    if value == ".":
+        return cwd
+    normalized = _normalized_evidence_path(value)
+    if normalized is None:
+        return None
+    return normalized if cwd == "." else f"{cwd}/{normalized}"
+
+
 def _is_datetime_string(value: Any) -> bool:
     if not isinstance(value, str) or not value:
         return False
@@ -3179,6 +3257,28 @@ def _path_in_scopes(path: str, scopes: Sequence[str]) -> bool:
         ):
             return True
     return False
+
+
+def _path_overlaps_scopes(path: str, scopes: Sequence[str]) -> bool:
+    """Return true when a read target is inside, equal to, or contains a scope."""
+    normalized = "." if path == "." else _normalized_evidence_path(path)
+    if normalized is None:
+        return False
+    for scope in scopes:
+        normalized_scope = _normalized_evidence_path(scope)
+        if normalized_scope is None:
+            continue
+        if normalized == "." or normalized == normalized_scope:
+            return True
+        if normalized.startswith(normalized_scope + "/"):
+            return True
+        if normalized_scope.startswith(normalized + "/"):
+            return True
+    return False
+
+
+def _has_command_wildcard(value: str) -> bool:
+    return any(marker in value for marker in ("*", "?", "[", "]"))
 
 
 def _valid_decision_ids(session: Mapping[str, Any]) -> set[str]:
@@ -3224,6 +3324,30 @@ def _observed_command_risk(argv: Sequence[str]) -> str | None:
         }
         if any(item in mutating_actions for item in lowered[1:]):
             return "forbidden"
+        index = 1
+        while index < len(lowered) and lowered[index] in {"--no-pager", "--literal-pathspecs"}:
+            index += 1
+        if index < len(argv) and argv[index] == "-C":
+            if index + 1 >= len(lowered) or not argv[index + 1]:
+                return "malformed"
+            index += 2
+        elif index < len(lowered) and lowered[index] == "-c":
+            return "execution-hook"
+        if index >= len(lowered) or lowered[index] not in {
+            "status", "diff", "show", "log", "ls-files", "grep", "rev-parse", "cat-file",
+            "check-ignore", "describe", "name-rev", "for-each-ref", "symbolic-ref",
+        }:
+            return "unknown"
+        if any(
+            item == "--ext-diff"
+            or item == "--textconv"
+            or item.startswith("--exec")
+            or item.startswith("--open-files-in-pager")
+            or item.startswith("--upload-pack")
+            for item in lowered[index + 1 :]
+        ):
+            return "execution-hook"
+        return None
     if executable in {"pytest", "cargo", "go", "mvn", "gradle", "gradlew", "dotnet"} and (
         executable == "pytest" or "test" in lowered[1:]
     ):
@@ -3236,15 +3360,329 @@ def _observed_command_risk(argv: Sequence[str]) -> str | None:
         item in {"install", "sync", "update"} for item in lowered[1:]
     ):
         return "forbidden"
-    if executable in {"python", "python3", "node", "ruby", "bash", "sh", "pwsh", "powershell"}:
-        return "forbidden"
+    if executable in {
+        "cmd", "powershell", "pwsh", "sh", "bash", "python", "python3", "py", "node",
+        "ruby", "perl", "wscript", "cscript",
+    }:
+        return "wrapper"
     if executable in {"make", "ninja", "cmake", "task", "just", "tox", "nox"}:
         return "project-script"
     if "/" in raw_executable or executable.endswith(
         (".py", ".pyw", ".sh", ".ps1", ".js", ".mjs", ".cjs", ".bat", ".cmd")
     ):
         return "project-script"
-    return None
+    if executable == "rg":
+        forbidden_rg = {"--pre", "--pre-glob"}
+        if any(item in forbidden_rg or item.startswith("--pre=") for item in lowered[1:]):
+            return "execution-hook"
+        allowed_boolean = {
+            "--files", "--line-number", "-n", "--no-heading", "--hidden", "--json",
+            "--fixed-strings", "-i", "--ignore-case", "-s", "--case-sensitive", "-w",
+            "--word-regexp", "-x", "--line-regexp", "-v", "--invert-match", "--count",
+            "--count-matches", "--files-with-matches", "--files-without-match",
+        }
+        value_options = {
+            "-g", "--glob", "-t", "--type", "-e", "--regexp", "--max-count",
+            "--max-depth", "--context", "--sort", "--sortr", "-f", "--file",
+        }
+        index = 1
+        while index < len(argv):
+            token = argv[index]
+            lowered_token = token.lower()
+            if token == "--":
+                break
+            if lowered_token in allowed_boolean:
+                index += 1
+                continue
+            if lowered_token in value_options:
+                if index + 1 >= len(argv) or not argv[index + 1]:
+                    return "malformed"
+                index += 2
+                continue
+            if token.startswith("-"):
+                return "unknown-option"
+            index += 1
+        return None
+    if executable in {"get-content", "gc"}:
+        allowed_flags = {"-raw", "-force"}
+        value_options = {"-literalpath", "-path", "-totalcount", "-tail", "-encoding"}
+        index = 1
+        while index < len(argv):
+            token = argv[index].lower()
+            if token in allowed_flags:
+                index += 1
+            elif token in value_options:
+                if index + 1 >= len(argv) or not argv[index + 1]:
+                    return "malformed"
+                index += 2
+            elif token.startswith("-"):
+                return "unknown-option"
+            else:
+                index += 1
+        return None
+    if executable in {"get-childitem", "gci"}:
+        allowed_flags = {"-recurse", "-force", "-file", "-directory", "-name"}
+        value_options = {"-literalpath", "-path", "-filter", "-include", "-exclude", "-depth"}
+        index = 1
+        while index < len(argv):
+            token = argv[index].lower()
+            if token in allowed_flags:
+                index += 1
+            elif token in value_options:
+                if index + 1 >= len(argv) or not argv[index + 1]:
+                    return "malformed"
+                index += 2
+            elif token.startswith("-"):
+                return "unknown-option"
+            else:
+                index += 1
+        return None
+    if executable in {"select-string", "sls"}:
+        allowed_flags = {
+            "-allmatches", "-casesensitive", "-list", "-notmatch", "-quiet",
+            "-simplematch",
+        }
+        value_options = {"-encoding", "-literalpath", "-path", "-pattern"}
+        index = 1
+        while index < len(argv):
+            token = argv[index].lower()
+            if token in allowed_flags:
+                index += 1
+            elif token in value_options:
+                if index + 1 >= len(argv) or not argv[index + 1]:
+                    return "malformed"
+                index += 2
+            elif token.startswith("-"):
+                return "unknown-option"
+            else:
+                index += 1
+        return None
+    return "unknown"
+
+
+def _observed_command_read_targets(
+    argv: Sequence[str], cwd: str
+) -> tuple[list[str], str | None]:
+    """Return normalized repository read targets, rejecting ambiguous argv semantics."""
+    executable = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if executable.endswith(".exe"):
+        executable = executable[:-4]
+    raw_targets: list[str] = []
+
+    if executable == "rg":
+        allowed_boolean = {
+            "--files", "--line-number", "-n", "--no-heading", "--hidden", "--json",
+            "--fixed-strings", "-i", "--ignore-case", "-s", "--case-sensitive", "-w",
+            "--word-regexp", "-x", "--line-regexp", "-v", "--invert-match", "--count",
+            "--count-matches", "--files-with-matches", "--files-without-match",
+        }
+        value_options = {
+            "-g", "--glob", "-t", "--type", "-e", "--regexp", "--max-count",
+            "--max-depth", "--context", "--sort", "--sortr", "-f", "--file",
+        }
+        files_mode = False
+        explicit_pattern = False
+        positionals: list[str] = []
+        index = 1
+        while index < len(argv):
+            token = argv[index]
+            lowered = token.lower()
+            if token == "--":
+                positionals.extend(argv[index + 1 :])
+                break
+            if lowered in allowed_boolean:
+                files_mode = files_mode or lowered == "--files"
+                index += 1
+                continue
+            if lowered in value_options:
+                value = argv[index + 1]
+                if lowered in {"-e", "--regexp"}:
+                    explicit_pattern = True
+                elif lowered in {"-f", "--file"}:
+                    explicit_pattern = True
+                    raw_targets.append(value)
+                index += 2
+                continue
+            if token.startswith("-"):
+                return [], "unknown or ambiguous rg option"
+            positionals.append(token)
+            index += 1
+        if files_mode or explicit_pattern:
+            raw_targets.extend(positionals)
+        elif not positionals:
+            return [], "rg requires a pattern or --files"
+        else:
+            raw_targets.extend(positionals[1:])
+
+    elif executable in {"get-content", "gc", "get-childitem", "gci"}:
+        if executable in {"get-content", "gc"}:
+            allowed_flags = {"-raw", "-force"}
+            value_options = {"-literalpath", "-path", "-totalcount", "-tail", "-encoding"}
+        else:
+            allowed_flags = {"-recurse", "-force", "-file", "-directory", "-name"}
+            value_options = {"-literalpath", "-path", "-filter", "-include", "-exclude", "-depth"}
+        path_options = {"-literalpath", "-path"}
+        index = 1
+        while index < len(argv):
+            token = argv[index]
+            lowered = token.lower()
+            if lowered in allowed_flags:
+                index += 1
+            elif lowered in value_options:
+                if lowered in path_options:
+                    raw_targets.append(argv[index + 1])
+                index += 2
+            elif token.startswith("-"):
+                return [], f"unknown or ambiguous {executable} option"
+            else:
+                raw_targets.append(token)
+                index += 1
+
+    elif executable in {"select-string", "sls"}:
+        allowed_flags = {
+            "-allmatches", "-casesensitive", "-list", "-notmatch", "-quiet",
+            "-simplematch",
+        }
+        value_options = {"-encoding", "-literalpath", "-path", "-pattern"}
+        path_options = {"-literalpath", "-path"}
+        has_pattern = False
+        index = 1
+        while index < len(argv):
+            token = argv[index]
+            lowered = token.lower()
+            if lowered in allowed_flags:
+                index += 1
+            elif lowered in value_options:
+                has_pattern = has_pattern or lowered == "-pattern"
+                if lowered in path_options:
+                    raw_targets.append(argv[index + 1])
+                index += 2
+            else:
+                return [], "Select-String requires explicit -Pattern and path options"
+        if not has_pattern:
+            return [], "Select-String requires explicit -Pattern"
+
+    elif executable == "git":
+        index = 1
+        while index < len(argv) and argv[index].lower() in {"--no-pager", "--literal-pathspecs"}:
+            index += 1
+        effective_cwd = cwd
+        if index < len(argv) and argv[index] == "-C":
+            if index + 1 >= len(argv):
+                return [], "git -C requires a read target"
+            resolved_git_cwd = _resolve_command_read_target(cwd, argv[index + 1])
+            if resolved_git_cwd is None:
+                return [], "git -C target is not a normalized relative path"
+            effective_cwd = resolved_git_cwd
+            index += 2
+        if index >= len(argv):
+            return [], "git inspection command is missing"
+        command = argv[index].lower()
+        arguments = list(argv[index + 1 :])
+        known_options = {
+            "status": {"--short", "-s", "--branch", "-b", "--porcelain", "--ignored"},
+            "diff": {"--stat", "--name-only", "--name-status", "--cached", "--staged", "--no-ext-diff"},
+            "show": {"--stat", "--name-only", "--name-status", "--oneline", "--no-ext-diff"},
+            "log": {"--oneline", "--stat", "--name-only", "--name-status", "--no-decorate"},
+            "ls-files": {"--cached", "--deleted", "--modified", "--others", "--ignored", "--stage"},
+            "grep": {"-n", "--line-number", "-i", "--ignore-case", "-w", "--word-regexp", "-F", "--fixed-strings"},
+            "rev-parse": {"--show-toplevel", "--show-prefix", "--is-inside-work-tree", "--verify", "--short"},
+            "cat-file": {"-e", "-p", "-t", "-s"},
+            "check-ignore": {"-q", "--quiet", "-v", "--verbose"},
+            "describe": {"--always", "--tags", "--contains", "--exact-match"},
+            "name-rev": {"--name-only", "--tags", "--always"},
+            "for-each-ref": {"--count", "--format", "--sort"},
+            "symbolic-ref": {"-q", "--quiet", "--short"},
+        }.get(command)
+        if known_options is None:
+            return [], "unknown git inspection command"
+        pathspecs: list[str] = []
+        if "--" in arguments:
+            separator = arguments.index("--")
+            before, pathspecs = arguments[:separator], arguments[separator + 1 :]
+        else:
+            before = arguments
+        value_options = {"--format", "--sort", "--count"}
+        resolved_targets: list[str] = []
+        selector_count = 0
+        semantic_tokens: list[str] = []
+        arg_index = 0
+        while arg_index < len(before):
+            token = before[arg_index]
+            lowered = token.lower()
+            if lowered in value_options:
+                if arg_index + 1 >= len(before):
+                    return [], f"git {command} option requires a value"
+                arg_index += 2
+            elif any(lowered.startswith(option + "=") for option in value_options):
+                arg_index += 1
+            elif lowered in {item.lower() for item in known_options}:
+                arg_index += 1
+            elif token.startswith("-"):
+                return [], f"unknown or ambiguous git {command} option"
+            elif ":" in token:
+                if re.match(r"^[A-Za-z]:[\\/]", token) or token.count(":") != 1:
+                    return [], "Git semantic argument is an unsafe drive or colon variant"
+                if command not in {
+                    "diff", "show", "log", "rev-parse", "cat-file", "describe",
+                    "name-rev",
+                }:
+                    return [], f"git {command} does not have a path-bound object-selector position"
+                object_name, object_path = token.split(":", 1)
+                normalized_object_path = _normalized_evidence_path(object_path)
+                if (
+                    not object_name
+                    or normalized_object_path is None
+                    or _has_command_wildcard(object_path)
+                ):
+                    return [], f"git {command} object selector path is not a precise relative path"
+                resolved_targets.append(normalized_object_path)
+                selector_count += 1
+                arg_index += 1
+            elif command in {"show", "log", "rev-parse", "cat-file", "describe", "name-rev", "symbolic-ref", "for-each-ref"}:
+                semantic_tokens.append(token)
+                arg_index += 1
+            else:
+                return [], f"git {command} path requires an explicit -- separator"
+        for pathspec in pathspecs:
+            if ":" in pathspec or _has_command_wildcard(pathspec):
+                return [], "git pathspec is not a precise relative path"
+            resolved = _resolve_command_read_target(effective_cwd, pathspec)
+            if resolved is None:
+                return [], "git pathspec is not a normalized relative path"
+            resolved_targets.append(resolved)
+        if command == "cat-file":
+            if selector_count != 1 or semantic_tokens or pathspecs:
+                return [], "git cat-file requires exactly one path-bound REV:path selector"
+            return resolved_targets, None
+        if selector_count:
+            if semantic_tokens or pathspecs:
+                return [], f"git {command} object selector semantics are ambiguous"
+            return resolved_targets, None
+        if pathspecs:
+            return resolved_targets, None
+        if command == "show" and not any(
+            token.lower() in {"--stat", "--name-only", "--name-status", "--oneline"}
+            for token in before
+        ):
+            return [], "git show plain object is not path-bound"
+        if command in {"status", "diff", "show", "log", "ls-files", "grep", "check-ignore"}:
+            return ["."], None
+        return [effective_cwd], None
+    else:
+        return [], "unknown command target semantics"
+
+    if not raw_targets:
+        return [cwd], None
+    targets: list[str] = []
+    for raw_target in raw_targets:
+        if _has_command_wildcard(raw_target):
+            return [], "read target contains wildcard syntax"
+        resolved = _resolve_command_read_target(cwd, raw_target)
+        if resolved is None:
+            return [], "read target is not a normalized relative path"
+        targets.append(resolved)
+    return targets, None
 
 
 def validate_packet(payload: Mapping[str, Any], session: Mapping[str, Any]) -> list[str]:
@@ -3356,6 +3794,36 @@ def validate_packet(payload: Mapping[str, Any], session: Mapping[str, Any]) -> l
         errors.append("blinded_from_task_ids: does not match task metadata")
     if task and payload.get("subagent_id") != task.get("assigned_subagent_id"):
         errors.append("subagent_id: does not match the task assigned subagent")
+    processed_items = payload.get("processed_investigation_items")
+    if isinstance(processed_items, list):
+        if not all(isinstance(item, str) and item for item in processed_items):
+            errors.append("processed_investigation_items: expected non-empty string IDs")
+        if len(processed_items) != len(set(processed_items)):
+            errors.append("processed_investigation_items: duplicate item ID")
+        assigned_items = set(task.get("assigned_investigation_item_ids", []))
+        prior_processed = set(task.get("processed_investigation_item_ids", []))
+        invalidated_items = set(task.get("invalidated_investigation_item_ids", []))
+        accepted_replay = (
+            task.get("status") == "ACCEPTED"
+            and task.get("accepted_packet_id") == payload.get("packet_id")
+        )
+        for item_id in processed_items:
+            if item_id not in assigned_items:
+                errors.append(
+                    f"processed_investigation_items: item {item_id!r} is not assigned to task"
+                )
+            if item_id in invalidated_items:
+                errors.append(
+                    f"processed_investigation_items: item {item_id!r} is invalidated"
+                )
+            if item_id in prior_processed and not accepted_replay:
+                errors.append(
+                    f"processed_investigation_items: item {item_id!r} is already processed"
+                )
+            if accepted_replay and item_id not in prior_processed:
+                errors.append(
+                    f"processed_investigation_items: accepted packet item {item_id!r} is not transaction-recorded"
+                )
 
     authorized_scopes = [
         *payload.get("primary_scope", []),
@@ -3415,6 +3883,11 @@ def validate_packet(payload: Mapping[str, Any], session: Mapping[str, Any]) -> l
                     errors.append(f"{prefix}: blinded task evidence or conclusion was exposed")
     discovery_refs = payload.get("discovery_evidence_refs")
     discovered_ids = payload.get("discovered_surface_ids")
+    if isinstance(discovered_ids, list):
+        if not all(isinstance(surface_id, str) and surface_id for surface_id in discovered_ids):
+            errors.append("discovered_surface_ids: expected non-empty string IDs")
+        if len(discovered_ids) != len(set(discovered_ids)):
+            errors.append("discovered_surface_ids: duplicate surface ID")
     if isinstance(discovery_refs, list):
         if len(discovery_refs) != len(set(discovery_refs)):
             errors.append("discovery_evidence_refs: duplicate evidence reference")
@@ -3446,7 +3919,16 @@ def validate_packet(payload: Mapping[str, Any], session: Mapping[str, Any]) -> l
                 errors.append(f"{prefix}: permission outcome must be APPROVED")
             else:
                 decision = _valid_decision_by_id(session, permission.get("decision_id"))
-                if not isinstance(decision, Mapping) or decision.get("decision_type") not in {
+                expected_type = source.get("expected_decision_type")
+                if (
+                    not isinstance(decision, Mapping)
+                    or expected_type not in {"PERMISSION", "EXTERNAL_ACCESS"}
+                    or decision.get("decision_type") != expected_type
+                    or not _is_datetime_string(source.get("requested_at"))
+                    or not _is_datetime_string(source.get("resolved_at"))
+                ):
+                    errors.append(f"{prefix}: permission is not backed by a typed event chain")
+                elif decision.get("decision_type") not in {
                     "PERMISSION",
                     "EXTERNAL_ACCESS",
                 }:
@@ -3474,18 +3956,37 @@ def validate_packet(payload: Mapping[str, Any], session: Mapping[str, Any]) -> l
             elif kind not in COMMAND_KINDS:
                 errors.append(f"{prefix}.kind: unknown command kind")
             argv = command.get("argv")
+            cwd = _normalized_command_cwd(command.get("cwd"))
+            if cwd is None:
+                errors.append(
+                    f"{prefix}.cwd: expected normalized path relative to analysis_root"
+                )
             if not isinstance(argv, list) or not all(isinstance(item, str) and item for item in argv):
                 errors.append(f"{prefix}.argv: expected string array")
             elif command.get("executed") is not True:
                 errors.append(f"{prefix}.executed: expected true for an observed command")
             else:
                 risk = _observed_command_risk(argv)
-                if risk == "forbidden":
-                    errors.append(f"{prefix}.argv: forbidden command semantics")
-                elif risk == "external":
-                    errors.append(f"{prefix}.argv: external command requires main-Agent mediation")
-                elif risk == "project-script":
-                    errors.append(f"{prefix}.argv: project-script execution is forbidden")
+                if risk is not None:
+                    errors.append(
+                        f"{prefix}.argv: safe-read allowlist rejected {risk} command semantics"
+                    )
+                elif cwd is not None:
+                    targets, target_error = _observed_command_read_targets(argv, cwd)
+                    if target_error is not None:
+                        errors.append(f"{prefix}.argv: command read target: {target_error}")
+                    else:
+                        for target in targets:
+                            if _path_overlaps_scopes(
+                                target, payload.get("prohibited_scope", [])
+                            ):
+                                errors.append(
+                                    f"{prefix}.argv: command read target {target!r} is prohibited"
+                                )
+                            elif not _path_in_scopes(target, authorized_scopes):
+                                errors.append(
+                                    f"{prefix}.argv: command read target {target!r} is outside authorized scope"
+                                )
 
     referrals = payload.get("referrals")
     referral_ids: set[str] = set()
@@ -3683,6 +4184,7 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
     error = _type_error(payload, "coverage", Mapping)
     if error:
         errors.append(error)
+    claim_forward_evidence: dict[str, set[str]] = {}
 
     def require_reverse(evidence_id: Any, claim_id: str, context: str) -> None:
         reference = evidence_by_id.get(str(evidence_id))
@@ -3692,6 +4194,15 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
         claim_ids = reference.get("claim_ids")
         if not isinstance(claim_ids, list) or claim_id not in claim_ids:
             errors.append(f"{context}: canonical evidence lacks reverse link to {claim_id}")
+
+    def register_forward(claim_id: str, evidence_refs: Any) -> None:
+        if not isinstance(evidence_refs, list):
+            return
+        claim_forward_evidence.setdefault(claim_id, set()).update(
+            str(evidence_id)
+            for evidence_id in evidence_refs
+            if isinstance(evidence_id, str) and evidence_id
+        )
 
     roles = payload.get("roles")
     role_ids: set[str] = set()
@@ -3745,10 +4256,13 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                     isinstance(item, str) and item for item in value
                 ):
                     errors.append(f"{prefix}.{field}: expected string array")
+                elif len(value) != len(set(value)):
+                    errors.append(f"{prefix}.{field}: duplicate reference")
             if not isinstance(role.get("data_scope"), str) or not role.get("data_scope"):
                 errors.append(f"{prefix}.data_scope: expected non-empty string")
             for evidence_id in role.get("evidence_refs", []):
                 require_reverse(evidence_id, f"role:{role_id}", f"{prefix}.evidence_refs")
+            register_forward(f"role:{role_id}", role.get("evidence_refs"))
             if role.get("placeholder") is True and role.get("investigation_status") != "COMPLETE":
                 errors.append(f"{prefix}: placeholder role requires completed focused investigation")
 
@@ -3828,19 +4342,25 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                 errors.append(f"{prefix}: unresolved dynamic reachability requires Low confidence")
             for evidence_id in feature.get("evidence_refs", []):
                 require_reverse(evidence_id, feature_id, f"{prefix}.evidence_refs")
+            register_forward(feature_id, feature.get("evidence_refs"))
             if isinstance(reachability, Mapping):
                 for evidence_id in reachability.get("evidence_refs", []):
                     require_reverse(
                         evidence_id, f"{feature_id}:reachability", f"{prefix}.production_reachability"
                     )
+                register_forward(
+                    f"{feature_id}:reachability", reachability.get("evidence_refs")
+                )
             for evidence_id in feature.get("contrary_evidence_refs", []):
                 require_reverse(evidence_id, f"{feature_id}:contrary", f"{prefix}.contrary_evidence_refs")
+            register_forward(f"{feature_id}:contrary", feature.get("contrary_evidence_refs"))
             for stage in feature.get("chain_coverage", []):
                 if isinstance(stage, Mapping):
                     claim_id = f"{feature_id}:chain:{stage.get('stage')}"
                     valid_claim_ids.add(claim_id)
                     for evidence_id in stage.get("evidence_refs", []):
                         require_reverse(evidence_id, claim_id, f"{prefix}.chain_coverage")
+                    register_forward(claim_id, stage.get("evidence_refs"))
             groups: dict[str, Mapping[str, Any]] = {}
             for group in feature.get("evidence_groups", []):
                 if not isinstance(group, Mapping) or not isinstance(group.get("group_id"), str):
@@ -3858,6 +4378,7 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                     for claim_id in claim_ids:
                         if isinstance(claim_id, str):
                             require_reverse(evidence_id, claim_id, f"{prefix}.evidence_groups[{group_id}]")
+                            register_forward(claim_id, group.get("evidence_refs"))
             for interaction in feature.get("interactions", []):
                 if not isinstance(interaction, Mapping):
                     continue
@@ -3882,6 +4403,7 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                     )
                 for evidence_id in direct_refs:
                     require_reverse(evidence_id, claim_id, f"{prefix}.interactions[{interaction_id}]")
+                register_forward(claim_id, direct_refs)
             for condition_index, condition in enumerate(feature.get("availability_conditions", [])):
                 if not isinstance(condition, Mapping):
                     continue
@@ -3889,6 +4411,39 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                 valid_claim_ids.add(claim_id)
                 for evidence_id in condition.get("evidence_refs", []):
                     require_reverse(evidence_id, claim_id, f"{prefix}.availability_conditions")
+                register_forward(claim_id, condition.get("evidence_refs"))
+
+    current_feature_ids = {
+        feature_id
+        for feature_id, container in all_feature_ids.items()
+        if container == "current_features"
+    }
+    current_features_by_role: dict[str, set[str]] = {role_id: set() for role_id in role_ids}
+    for feature_id in current_feature_ids:
+        feature = feature_by_id.get(feature_id, {})
+        for role_id in feature.get("roles", []):
+            if role_id in current_features_by_role:
+                current_features_by_role[role_id].add(feature_id)
+    for index, role in enumerate(roles if isinstance(roles, list) else []):
+        if not isinstance(role, Mapping) or not isinstance(role.get("role_id"), str):
+            continue
+        role_id = str(role["role_id"])
+        common = set(role.get("common_features", [])) if isinstance(
+            role.get("common_features"), list
+        ) else set()
+        distinct = set(role.get("distinct_features", [])) if isinstance(
+            role.get("distinct_features"), list
+        ) else set()
+        if not common.issubset(current_feature_ids):
+            errors.append(f"roles[{index}].common_features: unknown current feature")
+        if not distinct.issubset(current_feature_ids):
+            errors.append(f"roles[{index}].distinct_features: unknown current feature")
+        if common.intersection(distinct) or common.union(distinct) != current_features_by_role.get(
+            role_id, set()
+        ):
+            errors.append(
+                f"roles[{index}]: role feature sets are inconsistent with current feature roles"
+            )
 
     isolated = payload.get("isolated_evidence")
     isolated_ids: set[str] = set()
@@ -3921,10 +4476,101 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
             if primary_id in all_feature_ids or primary_id in isolated_ids:
                 errors.append(f"isolated_evidence[{index}]: record occurs in more than one primary container")
             isolated_ids.add(primary_id)
+            prefix = f"isolated_evidence[{index}]"
+            for field in ("discovered_behavior", "missing_product_link"):
+                if not isinstance(item.get(field), str) or not item.get(field):
+                    errors.append(f"{prefix}.{field}: expected non-empty string")
+            if item.get("artifact_type") not in ISOLATED_ARTIFACT_TYPES:
+                errors.append(f"{prefix}.artifact_type: unknown isolated artifact type")
+            outcome = item.get("investigation_outcome")
+            if outcome not in ISOLATED_OUTCOMES:
+                errors.append(f"{prefix}.investigation_outcome: unknown isolated outcome")
+            if item.get("terminal_classification") != outcome:
+                errors.append(
+                    f"{prefix}.terminal_classification: must match investigation_outcome"
+                )
+            if item.get("confidence") not in CONFIDENCE_LEVELS:
+                errors.append(f"{prefix}.confidence: expected High, Medium, or Low")
+            role_refs = item.get("role_ids")
+            if not isinstance(role_refs, list) or not all(
+                isinstance(role_id, str) and role_id for role_id in role_refs
+            ):
+                errors.append(f"{prefix}.role_ids: expected string array")
+            else:
+                if len(role_refs) != len(set(role_refs)):
+                    errors.append(f"{prefix}.role_ids: duplicate role")
+                for role_id in role_refs:
+                    if role_id not in role_ids:
+                        errors.append(f"{prefix}.role_ids: unknown role {role_id!r}")
+            evidence_refs = item.get("evidence_refs")
+            if not isinstance(evidence_refs, list) or not evidence_refs or not all(
+                isinstance(evidence_id, str) and evidence_id for evidence_id in evidence_refs
+            ):
+                errors.append(f"{prefix}.evidence_refs: expected non-empty string array")
+            elif len(evidence_refs) != len(set(evidence_refs)):
+                errors.append(f"{prefix}.evidence_refs: duplicate evidence")
+            reachability_search = item.get("production_reachability_search")
+            reachability_status = None
+            if not isinstance(reachability_search, Mapping):
+                errors.append(f"{prefix}.production_reachability_search: expected object")
+            else:
+                reachability_status = reachability_search.get("status")
+                if reachability_status not in {"UNREACHABLE", "UNKNOWN"}:
+                    errors.append(
+                        f"{prefix}.production_reachability_search.status: isolated evidence cannot be REACHABLE"
+                    )
+                search_refs = reachability_search.get("evidence_refs")
+                if not isinstance(search_refs, list) or not search_refs or not all(
+                    isinstance(evidence_id, str) and evidence_id for evidence_id in search_refs
+                ):
+                    errors.append(
+                        f"{prefix}.production_reachability_search.evidence_refs: expected non-empty string array"
+                    )
+                elif len(search_refs) != len(set(search_refs)):
+                    errors.append(
+                        f"{prefix}.production_reachability_search.evidence_refs: duplicate evidence"
+                    )
+                checks = reachability_search.get("checks")
+                if not isinstance(checks, Mapping) or set(checks) != REACHABILITY_CHECKS or not all(
+                    isinstance(value, bool) for value in checks.values()
+                ):
+                    errors.append(
+                        f"{prefix}.production_reachability_search.checks: incomplete reachability search"
+                    )
+            dead_code = item.get("dead_code_assessment")
+            dead_outcome = None
+            if not isinstance(dead_code, Mapping):
+                errors.append(f"{prefix}.dead_code_assessment: expected object")
+            else:
+                dead_outcome = dead_code.get("outcome")
+                if dead_outcome not in {"DEAD_CODE", "UNKNOWN"}:
+                    errors.append(f"{prefix}.dead_code_assessment.outcome: invalid isolated outcome")
+                checks = dead_code.get("checks")
+                if not isinstance(checks, Mapping) or set(checks) != REACHABILITY_CHECKS or not all(
+                    isinstance(value, bool) for value in checks.values()
+                ):
+                    errors.append(f"{prefix}.dead_code_assessment.checks: incomplete reachability search")
+            if outcome == "DEAD_CODE" and (
+                reachability_status != "UNREACHABLE" or dead_outcome != "DEAD_CODE"
+            ):
+                errors.append(f"{prefix}: isolated DEAD_CODE state is inconsistent")
+            if (reachability_status == "UNKNOWN" or dead_outcome == "UNKNOWN") and item.get(
+                "confidence"
+            ) != "Low":
+                errors.append(f"{prefix}: unresolved isolated evidence requires Low confidence")
             claim_id = f"isolated:{primary_id}"
             valid_claim_ids.add(claim_id)
             for evidence_id in item.get("evidence_refs", []):
                 require_reverse(evidence_id, claim_id, f"isolated_evidence[{index}].evidence_refs")
+            register_forward(claim_id, item.get("evidence_refs"))
+            if isinstance(reachability_search, Mapping):
+                for evidence_id in reachability_search.get("evidence_refs", []):
+                    require_reverse(
+                        evidence_id,
+                        claim_id,
+                        f"isolated_evidence[{index}].production_reachability_search",
+                    )
+                register_forward(claim_id, reachability_search.get("evidence_refs"))
 
     surfaces = payload.get("surfaces")
     surface_ids: set[str] = set()
@@ -3954,6 +4600,8 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
             if not isinstance(surface_type, str) or not surface_type:
                 errors.append(f"{prefix}.surface_type: expected non-empty string")
                 continue
+            if not isinstance(surface.get("name"), str) or not surface.get("name"):
+                errors.append(f"{prefix}.name: expected non-empty string")
             if terminal not in SURFACE_TERMINALS:
                 errors.append(f"{prefix}.terminal_classification: unknown terminal")
             if not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], str):
@@ -3972,6 +4620,7 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
     items = payload.get("investigation_items")
     item_ids: set[str] = set()
     item_terminal_by_id: dict[str, Any] = {}
+    item_by_id: dict[str, Mapping[str, Any]] = {}
     if isinstance(items, list):
         for index, item in enumerate(items):
             if not isinstance(item, Mapping):
@@ -3982,11 +4631,29 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                 errors.append(f"{item_prefix}.item_id: expected unique non-empty string")
             else:
                 item_ids.add(item_id)
+                item_by_id[item_id] = item
             terminal = item.get("terminal_classification")
             if isinstance(item_id, str) and item_id:
                 item_terminal_by_id[item_id] = terminal
             if terminal not in INVESTIGATION_TERMINALS:
                 errors.append(f"{item_prefix}.terminal_classification: unknown terminal classification")
+            if not isinstance(item.get("item_type"), str) or not item.get("item_type"):
+                errors.append(f"{item_prefix}.item_type: expected non-empty string")
+            owner_task_id = item.get("owner_task_id")
+            task_registry = session.get("task_registry")
+            owner_task = (
+                task_registry.get(owner_task_id)
+                if isinstance(task_registry, Mapping) and isinstance(owner_task_id, str)
+                else None
+            )
+            if not isinstance(owner_task, Mapping) or owner_task.get("invalidated") is True:
+                errors.append(f"{item_prefix}.owner_task_id: unknown or invalidated task")
+            elif item_id not in set(owner_task.get("assigned_investigation_item_ids", [])):
+                errors.append(
+                    f"{item_prefix}.owner_task_id: item is missing from owner task assignment"
+                )
+            elif item_id in set(owner_task.get("invalidated_investigation_item_ids", [])):
+                errors.append(f"{item_prefix}.item_id: investigation item is invalidated")
             primary_container = item.get("primary_container")
             primary_id = item.get("primary_id")
             if primary_container not in PRIMARY_CONTAINERS:
@@ -4026,6 +4693,31 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                     errors.append(f"{prefix}.{field}: expected string array")
             if not isinstance(blocked.get("residual_impact"), str) or not blocked.get("residual_impact"):
                 errors.append(f"{prefix}.residual_impact: expected non-empty string")
+
+    task_registry = session.get("task_registry")
+    if isinstance(task_registry, Mapping):
+        for task_id, registered_task in task_registry.items():
+            if (
+                not isinstance(registered_task, Mapping)
+                or registered_task.get("invalidated") is True
+                or registered_task.get("status") != "ACCEPTED"
+            ):
+                continue
+            invalidated = set(registered_task.get("invalidated_investigation_item_ids", []))
+            for assigned_id in registered_task.get("assigned_investigation_item_ids", []):
+                if assigned_id in invalidated:
+                    continue
+                assigned_item = item_by_id.get(str(assigned_id))
+                if not isinstance(assigned_item, Mapping):
+                    errors.append(
+                        f"task_registry[{task_id!r}].assigned_investigation_item_ids: "
+                        f"owner task assignment {assigned_id!r} is absent from graph"
+                    )
+                elif assigned_item.get("owner_task_id") != task_id:
+                    errors.append(
+                        f"task_registry[{task_id!r}].assigned_investigation_item_ids: "
+                        f"owner task assignment {assigned_id!r} points to another task"
+                    )
 
     for container in ("current_features", "non_current_functions"):
         for index, feature in enumerate(payload.get(container, [])):
@@ -4074,12 +4766,78 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                     f"surfaces[{index}]: terminal taxonomy does not match investigation item"
                 )
 
+    isolated_owned = {
+        str(item.get("primary_id"))
+        for item in item_by_id.values()
+        if item.get("primary_container") == "ISOLATED_EVIDENCE"
+        and isinstance(item.get("primary_id"), str)
+    }
+    isolated_owned.update(
+        str(surface["terminal_refs"][0])
+        for surface in payload.get("surfaces", [])
+        if isinstance(surface, Mapping)
+        and surface.get("terminal_classification") == "ISOLATED_EVIDENCE"
+        and isinstance(surface.get("terminal_refs"), list)
+        and len(surface["terminal_refs"]) == 1
+        and isinstance(surface["terminal_refs"][0], str)
+    )
+    for isolated_id in isolated_ids:
+        if isolated_id not in isolated_owned:
+            errors.append(
+                f"isolated_evidence[{isolated_id}]: requires investigation or surface ownership"
+            )
+    for packet_index, packet in enumerate(packets if isinstance(packets, list) else []):
+        if not isinstance(packet, Mapping):
+            continue
+        for item_id in packet.get("processed_investigation_items", []):
+            item = item_by_id.get(str(item_id))
+            if item is None:
+                errors.append(
+                    f"accepted_packets[{packet_index}].processed_investigation_items: unknown graph item {item_id!r}"
+                )
+            elif item.get("owner_task_id") != packet.get("task_id"):
+                errors.append(
+                    f"accepted_packets[{packet_index}].processed_investigation_items: item is assigned to another task"
+                )
+
     reviews = payload.get("human_review_requests")
     valid_decisions = _valid_decision_ids(session)
+    review_ids: set[str] = set()
+    review_claim_refs: list[tuple[int, str]] = []
     if isinstance(reviews, list):
         for index, review in enumerate(reviews):
             if not isinstance(review, Mapping):
                 continue
+            prefix = f"human_review_requests[{index}]"
+            missing = {
+                "review_id", "status", "blocking", "question", "affected_claim_ids"
+            }.difference(review)
+            if missing:
+                errors.append(
+                    f"{prefix}: missing required fields: {', '.join(sorted(missing))}"
+                )
+            review_id = review.get("review_id")
+            if not isinstance(review_id, str) or not review_id:
+                errors.append(f"{prefix}.review_id: expected non-empty string")
+            elif review_id in review_ids:
+                errors.append(f"{prefix}.review_id: duplicate")
+            else:
+                review_ids.add(review_id)
+            if review.get("status") not in {"PENDING", "COMPLETED"}:
+                errors.append(f"{prefix}.status: expected PENDING or COMPLETED")
+            if not isinstance(review.get("blocking"), bool):
+                errors.append(f"{prefix}.blocking: expected boolean")
+            if not isinstance(review.get("question"), str) or not review.get("question"):
+                errors.append(f"{prefix}.question: expected non-empty string")
+            affected_claims = review.get("affected_claim_ids")
+            if not isinstance(affected_claims, list) or not affected_claims or not all(
+                isinstance(claim_id, str) and claim_id for claim_id in affected_claims
+            ):
+                errors.append(f"{prefix}.affected_claim_ids: expected non-empty string array")
+            elif len(affected_claims) != len(set(affected_claims)):
+                errors.append(f"{prefix}.affected_claim_ids: duplicate claim")
+            else:
+                review_claim_refs.extend((index, claim_id) for claim_id in affected_claims)
             if review.get("blocking") is True:
                 decision = _valid_decision_by_id(session, review.get("blocking_decision_id"))
                 if (
@@ -4183,6 +4941,7 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                 valid_claim_ids.add(claim_id)
                 for evidence_id in expected_evidence:
                     require_reverse(evidence_id, claim_id, f"{prefix}.evidence_refs")
+                register_forward(claim_id, expected_evidence)
         if set(discovered_surface_ids) != authoritative_ids:
             errors.append("coverage.discovered_surface_ids: does not match authoritative discovered set")
         if surface_ids != authoritative_ids:
@@ -4220,6 +4979,17 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
             seen_claims.add(str(claim_id))
             if claim_id not in valid_claim_ids:
                 errors.append(f"canonical_evidence[{index}].claim_ids: claim is not in canonical claim registry")
+            elif reference.get("evidence_id") not in claim_forward_evidence.get(
+                str(claim_id), set()
+            ):
+                errors.append(
+                    f"canonical_evidence[{index}].claim_ids: claim lacks owner forward link"
+                )
+    for review_index, claim_id in review_claim_refs:
+        if claim_id not in valid_claim_ids:
+            errors.append(
+                f"human_review_requests[{review_index}].affected_claim_ids: unknown canonical claim"
+            )
     return errors
 
 
@@ -4290,6 +5060,7 @@ def _run_self_test() -> None:
         "investigation_packet",
         "chain_stage",
         "evidence_reference",
+        "canonical_evidence_reference",
         "feature",
         "permission_binding",
         "observed_command",
@@ -4327,6 +5098,12 @@ def _run_self_test() -> None:
         .get("enum", ())
     ) != COMMAND_KINDS:
         raise ContractError("observed-command kinds do not match runtime")
+    if "cwd" not in graph_definitions["observed_command"].get("required", ()):
+        raise ContractError("observed-command cwd is missing from schema")
+    if not graph_definitions["observed_command"].get("properties", {}).get(
+        "cwd", {}
+    ).get("pattern"):
+        raise ContractError("observed-command cwd normalization is missing from schema")
     if set(
         graph_schema.get("properties", {})
         .get("coverage", {})
@@ -4356,6 +5133,37 @@ def _run_self_test() -> None:
         != "APPROVED"
     ):
         raise ContractError("packet permission schema must reject denied authorization")
+    packet_schema_properties = graph_definitions["investigation_packet"].get("properties", {})
+    if not packet_schema_properties.get("processed_investigation_items", {}).get(
+        "uniqueItems"
+    ):
+        raise ContractError("processed investigation item uniqueness is missing from schema")
+    if not packet_schema_properties.get("discovered_surface_ids", {}).get("uniqueItems"):
+        raise ContractError("discovered surface uniqueness is missing from schema")
+    decision_conditionals = session_definitions["decision"].get("allOf", [])
+    typed_decision_required = {
+        "decision_type", "task_id", "action", "target", "scope", "outcome"
+    }
+    if (
+        not decision_conditionals
+        or not typed_decision_required.issubset(
+            decision_conditionals[0].get("then", {}).get("required", ())
+        )
+    ):
+        raise ContractError("typed decision conditional requirements are missing from schema")
+    isolated_schema = graph_definitions["isolated_evidence"]
+    if set(
+        isolated_schema.get("properties", {}).get("artifact_type", {}).get("enum", ())
+    ) != ISOLATED_ARTIFACT_TYPES:
+        raise ContractError("isolated evidence artifact enum does not match runtime")
+    if not {
+        "review_id", "status", "blocking", "question", "affected_claim_ids"
+    }.issubset(graph_definitions["human_review_request"].get("required", ())):
+        raise ContractError("human review schema required fields do not match runtime")
+    if not graph_definitions["role"].get("properties", {}).get(
+        "common_features", {}
+    ).get("uniqueItems"):
+        raise ContractError("role feature reference uniqueness is missing from schema")
     if (
         _is_datetime_string("not-a-date")
         or _normalized_evidence_path("../escape.py") is not None
@@ -4363,6 +5171,39 @@ def _run_self_test() -> None:
         or _observed_command_risk(["pytest", "-q"]) != "forbidden"
         or _observed_command_risk(["npm", "build"]) != "forbidden"
         or _observed_command_risk(["curl", "https://example.invalid"]) != "external"
+        or _observed_command_risk(["unknown-tool", "source.txt"]) != "unknown"
+        or _observed_command_risk(["rg", "--pre", "hook", "x"]) != "execution-hook"
+        or _observed_command_risk(["rg", "stable", "source.txt"]) is not None
+        or _observed_command_risk(["Get-Content", "-LiteralPath", "source.txt"])
+        is not None
+        or _observed_command_risk(["git", "status", "--short"]) is not None
+        or _normalized_command_cwd(".") != "."
+        or _normalized_command_cwd("../escape") is not None
+        or _observed_command_read_targets(
+            ["Get-Content", "-LiteralPath", "../escape"], "src"
+        )[1] is None
+        or _observed_command_read_targets(
+            ["Select-String", "pattern", "source.txt"], "."
+        )[1] is None
+        or not _path_overlaps_scopes("src", ["src/secrets"])
+        or _observed_command_read_targets(
+            ["git", "show", "HEAD:source.txt"], "."
+        ) != (["source.txt"], None)
+        or _observed_command_read_targets(
+            ["git", "rev-parse", "--verify", "HEAD:source.txt"], "."
+        ) != (["source.txt"], None)
+        or _observed_command_read_targets(
+            ["git", "cat-file", "-p", "HEAD"], "."
+        )[1] is None
+        or _observed_command_read_targets(
+            ["git", "diff", "--", "source.txt:variant"], "."
+        )[1] is None
+        or _observed_command_read_targets(
+            ["git", "rev-parse", "--verify", "C:/outside"], "."
+        )[1] is None
+        or _observed_command_read_targets(
+            ["Get-Content", "-Path", "src/*/*"], "."
+        )[1] is None
     ):
         raise ContractError("packet/graph negative acceptance-domain self-test failed")
     with tempfile.TemporaryDirectory(prefix="feature-map-self-test-") as temporary_directory:
@@ -4461,6 +5302,220 @@ def _run_self_test() -> None:
             )
         ):
             raise ContractError("nested session acceptance-domain self-test failed")
+
+        valid_session = json.loads(json.dumps(bootstrap))
+        valid_session["snapshot_id"] = "snapshot-self-test"
+        valid_session["current_phase"] = "DOMAIN_INVESTIGATION"
+        valid_session["task_registry"] = {
+            "task-self-test": {
+                "task_id": "task-self-test",
+                "session_id": valid_session["session_id"],
+                "snapshot_id": "snapshot-self-test",
+                "protocol_version": PROTOCOL_VERSION,
+                "status": "SUBMITTED",
+                "task_type": "domain-investigation",
+                "assigned_subagent_id": "agent-self-test",
+                "creation_reason": "Validate the complete packet contract.",
+                "priority": "NORMAL",
+                "independence_group": "self-test-group",
+                "blinded_from_task_ids": [],
+                "business_domain": "self-test",
+                "business_objects": ["source"],
+                "target_roles": [],
+                "assigned_investigation_item_ids": ["item-self-test"],
+                "processed_investigation_item_ids": [],
+                "invalidated_investigation_item_ids": [],
+                "assigned_product_surfaces": [],
+                "relevant_states_entities": [],
+                "channels": [],
+                "neighboring_domain_interfaces": [],
+                "explicit_exclusions": [],
+                "primary_scope": ["source.txt"],
+                "authorized_lookup_scope": [],
+                "prohibited_scope": ["secrets"],
+                "permissions": {},
+                "decision_dependencies": [],
+                "correction_count": 0,
+                "invalidated": False,
+            }
+        }
+        discovery_contract = {
+            "discovered_surface_ids": [],
+            "discovery_evidence_refs": [],
+        }
+        discovery_digest = _canonical_digest(discovery_contract)
+        valid_session["artifact_registry"] = {
+            "inventory-self-test": {
+                "artifact_id": "inventory-self-test",
+                "artifact_type": "inventory",
+                "status": "VALID",
+                "session_id": valid_session["session_id"],
+                "snapshot_id": "snapshot-self-test",
+                "artifact_revision": 0,
+                "decision_dependencies": [],
+                "task_dependencies": [],
+                "role_dependencies": [],
+                "invalidated": False,
+                **discovery_contract,
+                "digest": discovery_digest,
+            }
+        }
+        valid_packet = {
+            "schema_version": SCHEMA_VERSION,
+            "protocol_version": PROTOCOL_VERSION,
+            "packet_id": "packet-self-test",
+            "session_id": valid_session["session_id"],
+            "snapshot_id": "snapshot-self-test",
+            "artifact_revision": 0,
+            "task_id": "task-self-test",
+            "subagent_id": "agent-self-test",
+            "task_summary": "Inspect the bounded source.",
+            "investigation_question": "What static behavior is present?",
+            "starting_evidence_refs": [],
+            "new_evidence_refs": [
+                {
+                    "evidence_id": "evidence-self-test",
+                    "snapshot_id": "snapshot-self-test",
+                    "path": "source.txt",
+                    "evidence_type": "production-code",
+                }
+            ],
+            "processed_investigation_items": ["item-self-test"],
+            "roles": [],
+            "candidate_functions": [],
+            "isolated_capabilities": [],
+            "referrals": [],
+            "permission_requests": [],
+            "boundary_observations": [],
+            "excluded_hypotheses": [],
+            "conclusion": "The bounded source was statically inspected.",
+            "remaining_unknowns": [],
+            "coverage": {},
+            "suggested_state": "Uncertain or conflicting",
+            "suggested_confidence": "Low",
+            "primary_scope": ["source.txt"],
+            "authorized_lookup_scope": [],
+            "prohibited_scope": ["secrets"],
+            "permissions": [],
+            "commands_observed": [
+                {
+                    "actor": "agent-self-test",
+                    "kind": "static-read",
+                    "cwd": ".",
+                    "argv": ["rg", "stable", "source.txt"],
+                    "executed": True,
+                }
+            ],
+            "forbidden_action_declarations": {
+                "build": False,
+                "test": False,
+                "start_service": False,
+                "install_dependency": False,
+                "project_script": False,
+                "direct_user_contact": False,
+            },
+            "independence_group": "self-test-group",
+            "blinded_from_task_ids": [],
+            "discovered_surface_ids": [],
+            "discovery_evidence_refs": [],
+        }
+        packet_errors = validate_packet(valid_packet, valid_session)
+        if packet_errors:
+            raise ContractError(
+                "complete packet instance self-test failed: " + "; ".join(packet_errors)
+            )
+        invalid_packet = json.loads(json.dumps(valid_packet))
+        invalid_packet["processed_investigation_items"] = [
+            "item-self-test",
+            "item-self-test",
+        ]
+        if not validate_packet(invalid_packet, valid_session):
+            raise ContractError("duplicate packet item negative self-test failed")
+        invalid_packet = json.loads(json.dumps(valid_packet))
+        invalid_packet["discovered_surface_ids"] = ["surface-duplicate", "surface-duplicate"]
+        if not validate_packet(invalid_packet, valid_session):
+            raise ContractError("duplicate discovered surface negative self-test failed")
+        invalid_packet = json.loads(json.dumps(valid_packet))
+        invalid_packet["commands_observed"][0]["cwd"] = "secrets"
+        invalid_packet["commands_observed"][0]["argv"] = ["rg", "stable"]
+        if not validate_packet(invalid_packet, valid_session):
+            raise ContractError("command cwd scope negative self-test failed")
+
+        now = _utc_now()
+        valid_graph = {
+            "schema_version": SCHEMA_VERSION,
+            "protocol_version": PROTOCOL_VERSION,
+            "metadata": {
+                "session_id": valid_session["session_id"],
+                "snapshot_id": "snapshot-self-test",
+                "artifact_revision": 0,
+                "created_at": now,
+                "updated_at": now,
+            },
+            "roles": [],
+            "surfaces": [],
+            "current_features": [],
+            "non_current_functions": [],
+            "isolated_evidence": [],
+            "canonical_evidence": [],
+            "investigation_items": [],
+            "accepted_packets": [],
+            "human_review_requests": [],
+            "coverage": {
+                "primary_container_counts": {
+                    "current": 0,
+                    "non_current": 0,
+                    "isolated": 0,
+                    "total": 0,
+                },
+                "feature_count": 0,
+                "evidence_count": 0,
+                "surface_counts": {},
+                "blocked_counts": {},
+                "discovered_surface_ids": [],
+                "discovery_source_refs": [
+                    {
+                        "source_type": "SESSION_INVENTORY",
+                        "source_id": "inventory-self-test",
+                        "session_id": valid_session["session_id"],
+                        "snapshot_id": "snapshot-self-test",
+                        "artifact_revision": 0,
+                        "digest": discovery_digest,
+                        "evidence_refs": [],
+                    }
+                ],
+            },
+        }
+        graph_errors = validate_graph(valid_graph, valid_session)
+        if graph_errors:
+            raise ContractError(
+                "complete graph instance self-test failed: " + "; ".join(graph_errors)
+            )
+        invalid_graph = json.loads(json.dumps(valid_graph))
+        invalid_graph["human_review_requests"] = [
+            {
+                "review_id": "review-self-test",
+                "status": "PENDING",
+                "blocking": False,
+                "affected_claim_ids": ["claim-missing"],
+            }
+        ]
+        if not validate_graph(invalid_graph, valid_session):
+            raise ContractError("human review required-field negative self-test failed")
+        invalid_graph = json.loads(json.dumps(valid_graph))
+        invalid_graph["investigation_items"] = [
+            {
+                "item_id": "item-foreign",
+                "item_type": "domain-investigation",
+                "owner_task_id": "task-self-test",
+                "terminal_classification": "UNRESOLVED",
+                "primary_container": "CURRENT_FEATURE",
+                "primary_id": "feature-missing",
+            }
+        ]
+        assignment_errors = validate_graph(invalid_graph, valid_session)
+        if not any("owner task assignment" in error for error in assignment_errors):
+            raise ContractError("investigation assignment closure negative self-test failed")
 
 
 def _validate_internal_output(path: Path, addresses: Mapping[str, Any]) -> None:
@@ -4698,6 +5753,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 task["accepted_packet_id"] = packet_payload["packet_id"]
                 task["accepted_packet_digest"] = _canonical_digest(packet_payload)
                 task["accepted_packet_artifact_revision"] = packet_payload["artifact_revision"]
+                task["processed_investigation_item_ids"] = list(
+                    dict.fromkeys(
+                        [
+                            *task.get("processed_investigation_item_ids", []),
+                            *packet_payload.get("processed_investigation_items", []),
+                        ]
+                    )
+                )
                 task["updated_at"] = _utc_now()
                 _touch_session(session_payload)
                 append_checkpoint(args.session_root, session_payload)

@@ -239,7 +239,30 @@ def minimal_graph() -> dict[str, object]:
 def packet_graph_session(*, status: str = "SUBMITTED") -> dict[str, object]:
     session = minimal_session()
     session["current_phase"] = "DOMAIN_INVESTIGATION"
-    session["decisions"] = [
+    session["task_registry"] = {
+        "task-1": complete_task(status="RUNNING")
+    }
+    tool = load_tool()
+    tool.record_event(
+        session,
+        {
+            "kind": "permission-requested",
+            "permission": {
+                "permission_id": "permission-external",
+                "task_id": "task-1",
+                "expected_decision_type": "EXTERNAL_ACCESS",
+                "action": "read-external-source",
+                "target": "external/source",
+                "scope": ["src/external-lead.md"],
+                "purpose": "Inspect a bounded external lead.",
+                "expected_data": "Static external documentation.",
+                "risk": "The source is outside repository evidence.",
+                "requested_permission": "Read only.",
+                "evidence_dependency": "feature-1:contrary",
+            },
+        },
+    )
+    session["decisions"].append(
         {
             "decision_id": "decision-external",
             "decision_key": "external-access:task-1",
@@ -259,24 +282,17 @@ def packet_graph_session(*, status: str = "SUBMITTED") -> dict[str, object]:
             "scope": ["src/external-lead.md"],
             "outcome": "APPROVED",
         }
-    ]
-    session["task_registry"] = {
-        "task-1": complete_task(
-            status=status,
-            permissions={
-                "permission-external": {
-                    "permission_id": "permission-external",
-                    "task_id": "task-1",
-                    "status": "RESOLVED",
-                    "outcome": "APPROVED",
-                    "decision_id": "decision-external",
-                    "action": "read-external-source",
-                    "target": "external/source",
-                    "scope": ["src/external-lead.md"],
-                }
-            },
-        )
-    }
+    )
+    tool.record_event(
+        session,
+        {
+            "kind": "permission-resolved",
+            "permission_id": "permission-external",
+            "decision_id": "decision-external",
+            "outcome": "APPROVED",
+        },
+    )
+    session["task_registry"]["task-1"]["status"] = status
     discovery = {
         "discovered_surface_ids": ["surface-web"],
         "discovery_evidence_refs": ["evidence-1"],
@@ -319,6 +335,8 @@ def complete_task(**overrides: object) -> dict[str, object]:
         "business_objects": ["example report"],
         "target_roles": ["role-operator"],
         "assigned_investigation_item_ids": ["item-1"],
+        "processed_investigation_item_ids": [],
+        "invalidated_investigation_item_ids": [],
         "assigned_product_surfaces": ["surface-web"],
         "relevant_states_entities": ["report"],
         "channels": ["web"],
@@ -386,6 +404,7 @@ def packet_graph_packet() -> dict[str, object]:
                 {
                     "actor": "agent-task-1",
                     "kind": "static-read",
+                    "cwd": ".",
                     "argv": ["rg", "example", "src"],
                     "executed": True,
                 }
@@ -772,6 +791,9 @@ class CliSchemaContract(unittest.TestCase):
                 "investigation_packet", "chain_stage", "evidence_reference", "feature",
                 "permission_binding", "observed_command", "coverage_source", "role",
                 "surface", "isolated_evidence", "investigation_item", "human_review_request",
+                "isolated_reachability_search", "isolated_dead_code_assessment",
+                "reachability_checks",
+                "canonical_evidence_reference",
             },
         )
 
@@ -1027,7 +1049,7 @@ class PacketGraphContract(unittest.TestCase):
         for kind in forbidden:
             packet = packet_graph_packet()
             packet["commands_observed"] = [
-                {"actor": "agent-task-1", "kind": kind, "argv": [kind], "executed": True}
+                {"actor": "agent-task-1", "kind": kind, "cwd": ".", "argv": [kind], "executed": True}
             ]
             with self.subTest(kind=kind):
                 self.assertPacketInvalid(packet, "forbidden Subagent action")
@@ -1243,7 +1265,11 @@ class PacketGraphContract(unittest.TestCase):
         graph["current_features"][0]["coverage_refs"] = ["blocked-1"]
         graph["coverage"]["blocked_counts"] = {"UNAVAILABLE_EXTERNAL_SOURCE": 1}
         graph["coverage"]["primary_container_counts"]["total"] = 1
-        self.assertEqual(self.tool.validate_graph(graph, packet_graph_session(status="ACCEPTED")), [])
+        blocked_session = packet_graph_session(status="ACCEPTED")
+        blocked_session["task_registry"]["task-1"]["assigned_investigation_item_ids"] = [
+            "blocked-1"
+        ]
+        self.assertEqual(self.tool.validate_graph(graph, blocked_session), [])
         graph["investigation_items"][0]["blocked"]["reason_category"] = "MISC"
         self.assertGraphInvalid(graph, "reason_category")
 
@@ -1365,6 +1391,7 @@ class PacketGraphHardeningRound1Contract(unittest.TestCase):
         request = {
             "permission_id": "permission-run",
             "task_id": "task-1",
+            "expected_decision_type": "PERMISSION",
             "action": "read-generated-source",
             "target": "generated/report.py",
             "scope": ["generated/report.py"],
@@ -1451,7 +1478,7 @@ class PacketGraphHardeningRound1Contract(unittest.TestCase):
         packet = packet_graph_packet()
         session = packet_graph_session()
         session["decisions"][0]["decision_type"] = "GENERIC"
-        self.assertTrue(any("typed authorization" in error for error in self.tool.validate_packet(packet, session)))
+        self.assertTrue(any("typed event chain" in error for error in self.tool.validate_packet(packet, session)))
         session = packet_graph_session()
         session["decisions"][0]["scope"] = ["other/path"]
         self.assertTrue(any("action, target, and scope" in error for error in self.tool.validate_packet(packet, session)))
@@ -1571,7 +1598,7 @@ class PacketGraphHardeningRound1Contract(unittest.TestCase):
         )
         for actor, kind, argv, expected in cases:
             packet = packet_graph_packet()
-            packet["commands_observed"] = [{"actor": actor, "kind": kind, "argv": argv, "executed": True}]
+            packet["commands_observed"] = [{"actor": actor, "kind": kind, "cwd": ".", "argv": argv, "executed": True}]
             with self.subTest(argv=argv):
                 errors = self.tool.validate_packet(packet, packet_graph_session())
                 self.assertTrue(any(expected in error for error in errors), errors)
@@ -1613,6 +1640,459 @@ class PacketGraphHardeningRound1Contract(unittest.TestCase):
         graph = packet_graph_graph()
         graph["current_features"][0]["chain_coverage"][0]["rationale"] = ""
         self.assertTrue(any("rationale" in error for error in self.tool.validate_graph(graph, packet_graph_session(status="ACCEPTED"))))
+
+
+class PacketGraphHardeningRound2Contract(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tool = load_tool()
+
+    def external_chain(self, outcome: str = "APPROVED") -> dict[str, object]:
+        session = packet_graph_session(status="RUNNING")
+        session["decisions"] = []
+        session["task_registry"]["task-1"]["permissions"] = {}
+        request = {
+            "permission_id": "permission-external",
+            "task_id": "task-1",
+            "expected_decision_type": "EXTERNAL_ACCESS",
+            "action": "read-external-source",
+            "target": "external/source",
+            "scope": ["src/external-lead.md"],
+            "purpose": "Inspect a bounded external lead.",
+            "expected_data": "Static external documentation.",
+            "risk": "The source is outside repository evidence.",
+            "requested_permission": "Read only.",
+            "evidence_dependency": "feature-1:contrary",
+        }
+        self.tool.record_event(session, {"kind": "permission-requested", "permission": request})
+        decision = {
+            "decision_id": "decision-external",
+            "decision_key": "external-access:task-1",
+            "question": "Allow the bounded external read?",
+            "original_answer": outcome.lower(),
+            "conclusion": outcome,
+            "affected_phases": ["DOMAIN_INVESTIGATION"],
+            "decision_dependencies": [],
+            "revision": 1,
+            "valid": True,
+            "confirmed_at": "2026-08-10T00:00:00Z",
+            "supersedes_decision_id": None,
+            "decision_type": "EXTERNAL_ACCESS",
+            "task_id": "task-1",
+            "action": "read-external-source",
+            "target": "external/source",
+            "scope": ["src/external-lead.md"],
+            "outcome": outcome,
+        }
+        session["decisions"].append(decision)
+        self.tool.record_event(
+            session,
+            {
+                "kind": "permission-resolved",
+                "permission_id": "permission-external",
+                "decision_id": "decision-external",
+                "outcome": outcome,
+            },
+        )
+        return session
+
+    def isolated_graph(self) -> dict[str, object]:
+        graph = packet_graph_graph()
+        graph["isolated_evidence"] = [
+            {
+                "item_id": "isolated-1",
+                "artifact_type": "UNREACHABLE_CODE",
+                "discovered_behavior": "Formats a retired report payload.",
+                "production_reachability_search": {
+                    "status": "UNREACHABLE",
+                    "evidence_refs": ["evidence-1"],
+                    "checks": {name: True for name in (
+                        "production_callers", "registration", "exports", "supported_builds",
+                        "configuration", "dynamic_loading", "external_surfaces",
+                    )},
+                },
+                "dead_code_assessment": {
+                    "outcome": "DEAD_CODE",
+                    "checks": {name: True for name in (
+                        "production_callers", "registration", "exports", "supported_builds",
+                        "configuration", "dynamic_loading", "external_surfaces",
+                    )},
+                },
+                "missing_product_link": "No supported registration or caller exists.",
+                "role_ids": ["role-operator"],
+                "evidence_refs": ["evidence-1"],
+                "investigation_outcome": "DEAD_CODE",
+                "confidence": "High",
+                "terminal_classification": "DEAD_CODE",
+            }
+        ]
+        graph["canonical_evidence"][0]["claim_ids"].append("isolated:isolated-1")
+        graph["investigation_items"].append(
+            {
+                "item_id": "item-isolated",
+                "item_type": "isolated-capability",
+                "owner_task_id": "task-1",
+                "terminal_classification": "TECHNICAL_ONLY",
+                "primary_container": "ISOLATED_EVIDENCE",
+                "primary_id": "isolated-1",
+            }
+        )
+        graph["coverage"]["primary_container_counts"] = {
+            "current": 1, "non_current": 0, "isolated": 1, "total": 2,
+        }
+        return graph
+
+    def test_PacketGraphRound2_external_authorization_requires_real_typed_event_chain(self) -> None:
+        approved = self.external_chain("APPROVED")
+        self.assertEqual(approved["task_registry"]["task-1"]["status"], "RUNNING")
+        self.tool.record_event(
+            approved,
+            {"kind": "task-transitioned", "task_id": "task-1", "to": "SUBMITTED"},
+        )
+        self.assertEqual(self.tool.validate_packet(packet_graph_packet(), approved), [])
+        denied = self.external_chain("DENIED")
+        self.assertEqual(denied["task_registry"]["task-1"]["status"], "BLOCKED")
+        fake = packet_graph_session()
+        fake["task_registry"]["task-1"]["permissions"]["permission-external"].pop(
+            "expected_decision_type", None
+        )
+        self.assertTrue(any("event chain" in error for error in self.tool.validate_packet(packet_graph_packet(), fake)))
+
+    def test_PacketGraphRound2_commands_use_strict_safe_read_argv_allowlist(self) -> None:
+        safe = (
+            ["rg", "feature", "src"],
+            ["Get-Content", "-LiteralPath", "src/example.py"],
+            ["git", "status", "--short", "--", "example.py"],
+            ["git", "-C", ".", "diff", "--", "example.py"],
+        )
+        for argv in safe:
+            packet = packet_graph_packet()
+            command_cwd = "src" if argv[0] == "git" else "."
+            packet["commands_observed"] = [{"actor": "agent-task-1", "kind": "static-read", "cwd": command_cwd, "argv": argv, "executed": True}]
+            with self.subTest(safe=argv):
+                self.assertEqual(self.tool.validate_packet(packet, packet_graph_session()), [])
+        unsafe = (
+            ["unknown-tool", "src"],
+            ["cmd", "/c", "type src\\example.py"],
+            ["powershell", "-Command", "Get-Content src/example.py"],
+            ["sh", "-c", "cat src/example.py"],
+            ["python", "-c", "print('x')"],
+            ["py", "-m", "pytest"],
+            ["rg", "--pre", "hook.exe", "feature", "src"],
+        )
+        for argv in unsafe:
+            packet = packet_graph_packet()
+            packet["commands_observed"] = [{"actor": "agent-task-1", "kind": "git-local-read", "cwd": ".", "argv": argv, "executed": True}]
+            with self.subTest(unsafe=argv):
+                self.assertTrue(any("safe-read allowlist" in error for error in self.tool.validate_packet(packet, packet_graph_session())))
+
+    def test_PacketGraphRound2_isolated_evidence_is_fully_typed_closed_and_owned(self) -> None:
+        def session() -> dict[str, object]:
+            value = packet_graph_session(status="ACCEPTED")
+            value["task_registry"]["task-1"]["assigned_investigation_item_ids"].append(
+                "item-isolated"
+            )
+            return value
+
+        graph = self.isolated_graph()
+        self.assertEqual(self.tool.validate_graph(graph, session()), [])
+        mutations = (
+            ("artifact enum", lambda item: item.update(artifact_type="FREE_TEXT"), "artifact_type"),
+            ("role closure", lambda item: item.update(role_ids=["role-missing"]), "role_ids"),
+            ("reachability", lambda item: item["production_reachability_search"].update(status="REACHABLE"), "isolated"),
+            ("outcome", lambda item: item.update(investigation_outcome="FREE_TEXT"), "investigation_outcome"),
+        )
+        for label, mutate, expected in mutations:
+            graph = self.isolated_graph()
+            mutate(graph["isolated_evidence"][0])
+            with self.subTest(label=label):
+                self.assertTrue(any(expected in error for error in self.tool.validate_graph(graph, session())))
+        graph = self.isolated_graph()
+        graph["investigation_items"].pop()
+        self.assertTrue(any("ownership" in error for error in self.tool.validate_graph(graph, session())))
+
+    def test_PacketGraphRound2_roles_surfaces_investigations_and_reviews_close(self) -> None:
+        graph = packet_graph_graph()
+        graph["roles"][0]["common_features"] = ["feature-missing"]
+        self.assertTrue(any("common_features" in error for error in self.tool.validate_graph(graph, packet_graph_session(status="ACCEPTED"))))
+        graph = packet_graph_graph()
+        graph["roles"][0]["distinct_features"] = ["feature-1"]
+        self.assertTrue(any("role feature sets" in error for error in self.tool.validate_graph(graph, packet_graph_session(status="ACCEPTED"))))
+        graph = packet_graph_graph()
+        graph["surfaces"][0]["name"] = ""
+        self.assertTrue(any("surface" in error and "name" in error for error in self.tool.validate_graph(graph, packet_graph_session(status="ACCEPTED"))))
+        graph = packet_graph_graph()
+        graph["investigation_items"][0]["owner_task_id"] = "task-missing"
+        self.assertTrue(any("owner_task_id" in error for error in self.tool.validate_graph(graph, packet_graph_session(status="ACCEPTED"))))
+        graph = packet_graph_graph()
+        graph["human_review_requests"] = [{
+            "review_id": "review-1", "status": "PENDING", "blocking": False,
+            "affected_claim_ids": ["feature-1"],
+        }]
+        self.assertTrue(any("question" in error for error in self.tool.validate_graph(graph, packet_graph_session(status="ACCEPTED"))))
+
+    def test_PacketGraphRound2_reverse_links_reject_extra_one_way_claims(self) -> None:
+        graph = packet_graph_graph()
+        graph["canonical_evidence"].append({
+            **minimal_evidence_reference(),
+            "evidence_id": "evidence-extra",
+            "path": "src/extra.py",
+            "claim_ids": ["feature-1"],
+        })
+        graph["coverage"]["evidence_count"] = 2
+        self.assertTrue(any("owner forward link" in error for error in self.tool.validate_graph(graph, packet_graph_session(status="ACCEPTED"))))
+
+    def test_PacketGraphRound2_processed_items_are_unique_assigned_and_fresh(self) -> None:
+        packet = packet_graph_packet()
+        packet["processed_investigation_items"] = ["item-1", "item-1"]
+        self.assertTrue(any("processed_investigation_items" in error for error in self.tool.validate_packet(packet, packet_graph_session())))
+        packet = packet_graph_packet()
+        packet["processed_investigation_items"] = ["item-missing"]
+        self.assertTrue(any("assigned" in error for error in self.tool.validate_packet(packet, packet_graph_session())))
+        packet = packet_graph_packet()
+        packet["processed_investigation_items"] = ["item-1"]
+        session = packet_graph_session()
+        session["task_registry"]["task-1"]["processed_investigation_item_ids"] = ["item-1"]
+        self.assertTrue(any("already processed" in error for error in self.tool.validate_packet(packet, session)))
+        session = packet_graph_session()
+        session["task_registry"]["task-1"]["invalidated_investigation_item_ids"] = ["item-1"]
+        self.assertTrue(any("invalidated" in error for error in self.tool.validate_packet(packet, session)))
+
+    def test_PacketGraphRound2_schema_and_self_test_cover_nested_acceptance_domains(self) -> None:
+        graph_schema = json.loads(GRAPH_SCHEMA_PATH.read_text(encoding="utf-8"))
+        packet = graph_schema["$defs"]["investigation_packet"]
+        self.assertTrue(packet["properties"]["processed_investigation_items"].get("uniqueItems"))
+        isolated = graph_schema["$defs"]["isolated_evidence"]
+        self.assertIn("artifact_type", isolated["properties"])
+        self.assertIn("enum", isolated["properties"]["artifact_type"])
+        review = graph_schema["$defs"]["human_review_request"]
+        self.assertTrue({"question", "affected_claim_ids"}.issubset(review["required"]))
+        self.assertEqual(self.tool.main(["self-test"]), 0)
+
+
+class PacketGraphHardeningRound3Contract(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tool = load_tool()
+
+    @staticmethod
+    def command_packet(argv: list[str], *, cwd: str = ".", kind: str = "static-read") -> dict[str, object]:
+        packet = packet_graph_packet()
+        packet["commands_observed"] = [{
+            "actor": "agent-task-1",
+            "kind": kind,
+            "cwd": cwd,
+            "argv": argv,
+            "executed": True,
+        }]
+        return packet
+
+    def test_PacketGraphRound3_commands_bind_cwd_and_every_read_target_to_scope(self) -> None:
+        safe = (
+            (["rg", "example", "src"], ".", "static-read"),
+            (["Get-Content", "-LiteralPath", "example.py"], "src", "static-read"),
+            (["Get-ChildItem", "-LiteralPath", ".", "-File"], "src", "filesystem-observation"),
+            (["Select-String", "-Pattern", "example", "-LiteralPath", "example.py"], "src", "static-read"),
+            (["git", "-C", ".", "diff", "--", "example.py"], "src", "git-local-read"),
+        )
+        for argv, cwd, kind in safe:
+            with self.subTest(safe=argv):
+                self.assertEqual(
+                    self.tool.validate_packet(
+                        self.command_packet(argv, cwd=cwd, kind=kind),
+                        packet_graph_session(),
+                    ),
+                    [],
+                )
+        unsafe = (
+            (["Get-Content", "-LiteralPath", "secrets/key.txt"], "."),
+            (["rg", "example", "../outside"], "."),
+            (["git", "-C", "../outside", "status", "--short"], "."),
+            (["Select-String", "example", "src/example.py"], "."),
+            (["Get-ChildItem", "-LiteralPath", "C:/absolute"], "."),
+            (["rg", "example"], "secrets"),
+        )
+        for argv, cwd in unsafe:
+            with self.subTest(unsafe=argv, cwd=cwd):
+                errors = self.tool.validate_packet(
+                    self.command_packet(argv, cwd=cwd), packet_graph_session()
+                )
+                self.assertTrue(any("command read target" in error or "cwd" in error for error in errors), errors)
+        packet = packet_graph_packet()
+        packet["commands_observed"][0].pop("cwd", None)
+        self.assertTrue(any("cwd" in error for error in self.tool.validate_packet(packet, packet_graph_session())))
+
+    def test_PacketGraphRound3_investigation_items_are_task_assigned_and_bidirectional(self) -> None:
+        graph = packet_graph_graph()
+        graph["investigation_items"][0]["owner_task_id"] = "task-foreign"
+        session = packet_graph_session(status="ACCEPTED")
+        session["task_registry"]["task-foreign"] = complete_task(
+            task_id="task-foreign",
+            status="ACCEPTED",
+            assigned_investigation_item_ids=["item-1"],
+        )
+        self.assertTrue(any("owner task assignment" in error for error in self.tool.validate_graph(graph, session)))
+        graph = packet_graph_graph()
+        session = packet_graph_session(status="ACCEPTED")
+        session["task_registry"]["task-1"]["assigned_investigation_item_ids"] = []
+        self.assertTrue(any("owner task assignment" in error for error in self.tool.validate_graph(graph, session)))
+        graph = packet_graph_graph()
+        session = packet_graph_session(status="ACCEPTED")
+        session["task_registry"]["task-1"]["invalidated_investigation_item_ids"] = ["item-1"]
+        self.assertTrue(any("invalidated" in error for error in self.tool.validate_graph(graph, session)))
+
+    def test_PacketGraphRound3_discovered_surface_ids_are_unique_nonempty_strings(self) -> None:
+        for values in (["surface-a", "surface-a"], [""], [1]):
+            packet = packet_graph_packet()
+            packet["discovered_surface_ids"] = values
+            with self.subTest(values=values):
+                self.assertTrue(any("discovered_surface_ids" in error for error in self.tool.validate_packet(packet, packet_graph_session())))
+
+    def test_PacketGraphRound3_schema_and_self_test_publish_path_and_typed_decision_domain(self) -> None:
+        graph_schema = json.loads(GRAPH_SCHEMA_PATH.read_text(encoding="utf-8"))
+        session_schema = json.loads(SESSION_SCHEMA_PATH.read_text(encoding="utf-8"))
+        command = graph_schema["$defs"]["observed_command"]
+        self.assertIn("cwd", command["required"])
+        self.assertEqual(command["properties"]["cwd"]["type"], "string")
+        self.assertTrue(
+            graph_schema["$defs"]["investigation_packet"]["properties"]
+            ["discovered_surface_ids"]["uniqueItems"]
+        )
+        decision = session_schema["$defs"]["decision"]
+        conditionals = decision.get("allOf", [])
+        self.assertTrue(conditionals)
+        required = set(conditionals[0]["then"]["required"])
+        self.assertTrue({"decision_type", "task_id", "action", "target", "scope", "outcome"}.issubset(required))
+        self.assertEqual(self.tool.main(["self-test"]), 0)
+
+
+class PacketGraphHardeningRound4Contract(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tool = load_tool()
+
+    @staticmethod
+    def scoped_command(
+        argv: list[str], *, cwd: str = ".", kind: str = "static-read"
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        packet = packet_graph_packet()
+        session = packet_graph_session()
+        packet["prohibited_scope"] = ["src/secrets"]
+        session["task_registry"]["task-1"]["prohibited_scope"] = ["src/secrets"]
+        packet["commands_observed"] = [{
+            "actor": "agent-task-1",
+            "kind": kind,
+            "cwd": cwd,
+            "argv": argv,
+            "executed": True,
+        }]
+        return packet, session
+
+    def assertCommandInvalid(self, argv: list[str], *, cwd: str = ".") -> None:
+        packet, session = self.scoped_command(argv, cwd=cwd)
+        errors = self.tool.validate_packet(packet, session)
+        self.assertTrue(any("command read target" in error for error in errors), errors)
+
+    def assertCommandValid(self, argv: list[str], *, cwd: str = ".") -> None:
+        packet, session = self.scoped_command(argv, cwd=cwd)
+        self.assertEqual(self.tool.validate_packet(packet, session), [])
+
+    def test_PacketGraphRound4_git_show_object_selector_path_is_scope_checked(self) -> None:
+        self.assertCommandInvalid(["git", "show", "HEAD:src/secrets/key.txt"])
+        self.assertCommandValid(["git", "show", "HEAD:src/example.py"])
+
+    def test_PacketGraphRound4_git_cat_file_plain_object_fails_closed(self) -> None:
+        self.assertCommandInvalid(["git", "cat-file", "-p", "HEAD"])
+        self.assertCommandValid(["git", "cat-file", "-p", "HEAD:src/example.py"])
+
+    def test_PacketGraphRound4_directory_reads_reject_ancestor_of_prohibited_scope(self) -> None:
+        unsafe = (
+            ["rg", "feature", "src"],
+            ["Select-String", "-Pattern", "feature", "-LiteralPath", "src"],
+            ["Get-ChildItem", "-LiteralPath", "src", "-Recurse"],
+        )
+        for argv in unsafe:
+            with self.subTest(argv=argv):
+                self.assertCommandInvalid(argv)
+        safe = (
+            ["rg", "feature", "src/public"],
+            ["Select-String", "-Pattern", "feature", "-LiteralPath", "src/public/example.py"],
+            ["Get-ChildItem", "-LiteralPath", "src/public", "-Recurse"],
+        )
+        for argv in safe:
+            with self.subTest(argv=argv):
+                self.assertCommandValid(argv)
+
+    def test_PacketGraphRound4_wildcard_read_targets_fail_closed(self) -> None:
+        self.assertCommandInvalid(["Get-Content", "-Path", "src/*/*"])
+        self.assertCommandValid(["Get-Content", "-LiteralPath", "src/public/example.py"])
+
+    def test_PacketGraphRound4_git_repo_scan_and_pathspec_use_overlap_checks(self) -> None:
+        self.assertCommandInvalid(["git", "show", "HEAD"])
+        self.assertCommandInvalid(["git", "diff", "--", "src"])
+        self.assertCommandValid(["git", "show", "HEAD", "--", "src/public/example.py"])
+
+
+class PacketGraphHardeningRound5Contract(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tool = load_tool()
+
+    def validate(self, argv: list[str], *, cwd: str = ".") -> list[str]:
+        packet, session = PacketGraphHardeningRound4Contract.scoped_command(
+            argv, cwd=cwd, kind="git-local-read"
+        )
+        return self.tool.validate_packet(packet, session)
+
+    def test_PacketGraphRound5_rev_parse_exact_selector_is_repo_root_scoped(self) -> None:
+        self.assertEqual(
+            self.validate(["git", "rev-parse", "--verify", "HEAD:src/public/example.py"]),
+            [],
+        )
+        errors = self.validate(
+            ["git", "rev-parse", "--verify", "HEAD:src/secrets/key.txt"]
+        )
+        self.assertTrue(any("command read target" in error for error in errors), errors)
+
+    def test_PacketGraphRound5_all_allowed_semantic_selectors_are_path_checked(self) -> None:
+        for command in ("diff", "log", "describe", "name-rev"):
+            with self.subTest(command=command, scope="safe"):
+                self.assertEqual(
+                    self.validate(["git", command, "HEAD:src/public/example.py"]), []
+                )
+            with self.subTest(command=command, scope="secret"):
+                errors = self.validate(
+                    ["git", command, "HEAD:src/secrets/example.py"]
+                )
+                self.assertTrue(
+                    any("command read target" in error for error in errors), errors
+                )
+
+    def test_PacketGraphRound5_pathspec_magic_wildcard_and_colon_variants_fail_closed(self) -> None:
+        unsafe = (
+            ["git", "diff", "--", ":(top)src/public/example.py"],
+            ["git", "diff", "--", "src/public/*.py"],
+            ["git", "diff", "--", "src/public/example.py:variant"],
+            ["git", "rev-parse", "--verify", "HEAD:src/public/*.py"],
+            ["git", "rev-parse", "--verify", "HEAD:src/public/example.py:variant"],
+            ["git", "symbolic-ref", "HEAD:src/public/example.py"],
+        )
+        for argv in unsafe:
+            with self.subTest(argv=argv):
+                errors = self.validate(argv)
+                self.assertTrue(
+                    any("command read target" in error for error in errors), errors
+                )
+
+    def test_PacketGraphRound5_drive_tokens_reject_without_misclassifying_plain_revisions(self) -> None:
+        self.assertEqual(
+            self.validate(["git", "rev-parse", "--verify", "HEAD"], cwd="src/public"),
+            [],
+        )
+        for token in ("C:/outside/repo", "C:\\outside\\repo"):
+            with self.subTest(token=token):
+                errors = self.validate(
+                    ["git", "rev-parse", "--verify", token], cwd="src/public"
+                )
+                self.assertTrue(
+                    any("command read target" in error for error in errors), errors
+                )
 
 
 class SessionStateContract(unittest.TestCase):
@@ -1930,6 +2410,7 @@ class SessionStateContract(unittest.TestCase):
                     "permission": {
                         "permission_id": "permission-1",
                         "task_id": "task-1",
+                        "expected_decision_type": "PERMISSION",
                         "action": "read generated source",
                         "target": "generated/",
                         "purpose": "Inspect generated evidence.",

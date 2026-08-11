@@ -30,7 +30,7 @@
     "current_features": {"type": "array", "items": {"$ref": "#/$defs/feature"}},
     "non_current_functions": {"type": "array", "items": {"$ref": "#/$defs/feature"}},
     "isolated_evidence": {"type": "array", "items": {"$ref": "#/$defs/isolated_evidence"}},
-    "canonical_evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence_reference"}},
+    "canonical_evidence": {"type": "array", "items": {"$ref": "#/$defs/canonical_evidence_reference"}},
     "investigation_items": {"type": "array", "items": {"$ref": "#/$defs/investigation_item"}},
     "accepted_packets": {"type": "array", "items": {"$ref": "#/$defs/investigation_packet"}},
     "human_review_requests": {"type": "array", "items": {"$ref": "#/$defs/human_review_request"}},
@@ -70,7 +70,7 @@
         "investigation_question": {"type": "string", "minLength": 1},
         "starting_evidence_refs": {"type": "array", "items": {"$ref": "#/$defs/evidence_reference"}},
         "new_evidence_refs": {"type": "array", "items": {"$ref": "#/$defs/evidence_reference"}},
-        "processed_investigation_items": {"type": "array"},
+        "processed_investigation_items": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "roles": {"type": "array"},
         "candidate_functions": {"type": "array"},
         "isolated_capabilities": {"type": "array"},
@@ -88,7 +88,19 @@
         "prohibited_scope": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "permissions": {"type": "array", "items": {"$ref": "#/$defs/permission_binding"}},
         "commands_observed": {"type": "array", "items": {"$ref": "#/$defs/observed_command"}},
-        "forbidden_action_declarations": {"type": "object"},
+        "forbidden_action_declarations": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["build", "test", "start_service", "install_dependency", "project_script", "direct_user_contact"],
+          "properties": {
+            "build": {"const": false},
+            "test": {"const": false},
+            "start_service": {"const": false},
+            "install_dependency": {"const": false},
+            "project_script": {"const": false},
+            "direct_user_contact": {"const": false}
+          }
+        },
         "independence_group": {"type": "string", "minLength": 1},
         "blinded_from_task_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "artifact_revision": {"type": "integer", "minimum": 0},
@@ -113,10 +125,15 @@
     "observed_command": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["actor", "kind", "argv", "executed"],
+      "required": ["actor", "kind", "cwd", "argv", "executed"],
       "properties": {
         "actor": {"type": "string", "minLength": 1},
         "kind": {"enum": ["static-read", "filesystem-observation", "git-local-read"]},
+        "cwd": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?:\\.|(?![A-Za-z]:)(?!/)(?!.*(?:^|/)\\.\\.?(?:/|$))[^/]+(?:/[^/]+)*)$"
+        },
         "argv": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
         "executed": {"const": true}
       }
@@ -145,14 +162,14 @@
         "actor_type": {"enum": ["human", "system"]},
         "placeholder": {"type": "boolean"},
         "investigation_status": {"enum": ["PENDING", "COMPLETE"]},
-        "responsibilities": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "goals": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "permissions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "responsibilities": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "goals": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "permissions": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "data_scope": {"type": "string", "minLength": 1},
-        "accessible_domains": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "common_features": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "distinct_features": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1}}
+        "accessible_domains": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "common_features": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "distinct_features": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "evidence_refs": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
       }
     },
     "surface": {
@@ -170,15 +187,65 @@
     "isolated_evidence": {
       "type": "object",
       "additionalProperties": true,
-      "required": ["item_id", "artifact_type", "discovered_behavior", "production_reachability_search", "dead_code_assessment", "missing_product_link", "role_ids", "evidence_refs", "investigation_outcome", "confidence", "terminal_classification"]
+      "required": ["item_id", "artifact_type", "discovered_behavior", "production_reachability_search", "dead_code_assessment", "missing_product_link", "role_ids", "evidence_refs", "investigation_outcome", "confidence", "terminal_classification"],
+      "properties": {
+        "item_id": {"type": "string", "minLength": 1},
+        "artifact_type": {"enum": ["TEST_ONLY", "UNREACHABLE_CODE", "UNREGISTERED_ASSET", "TECHNICAL_ARTIFACT", "DOCUMENT_ONLY"]},
+        "discovered_behavior": {"type": "string", "minLength": 1},
+        "production_reachability_search": {"$ref": "#/$defs/isolated_reachability_search"},
+        "dead_code_assessment": {"$ref": "#/$defs/isolated_dead_code_assessment"},
+        "missing_product_link": {"type": "string", "minLength": 1},
+        "role_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "evidence_refs": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "investigation_outcome": {"enum": ["TECHNICAL_ONLY", "DEAD_CODE", "EXCLUDED", "UNRESOLVED"]},
+        "confidence": {"enum": ["High", "Medium", "Low"]},
+        "terminal_classification": {"enum": ["TECHNICAL_ONLY", "DEAD_CODE", "EXCLUDED", "UNRESOLVED"]}
+      }
+    },
+    "isolated_reachability_search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "evidence_refs", "checks"],
+      "properties": {
+        "status": {"enum": ["UNREACHABLE", "UNKNOWN"]},
+        "evidence_refs": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "checks": {"$ref": "#/$defs/reachability_checks"}
+      }
+    },
+    "isolated_dead_code_assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "checks"],
+      "properties": {
+        "outcome": {"enum": ["DEAD_CODE", "UNKNOWN"]},
+        "checks": {"$ref": "#/$defs/reachability_checks"}
+      }
+    },
+    "reachability_checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["production_callers", "registration", "exports", "supported_builds", "configuration", "dynamic_loading", "external_surfaces"],
+      "properties": {
+        "production_callers": {"type": "boolean"},
+        "registration": {"type": "boolean"},
+        "exports": {"type": "boolean"},
+        "supported_builds": {"type": "boolean"},
+        "configuration": {"type": "boolean"},
+        "dynamic_loading": {"type": "boolean"},
+        "external_surfaces": {"type": "boolean"}
+      }
     },
     "investigation_item": {
       "type": "object",
       "additionalProperties": true,
       "required": ["item_id", "item_type", "owner_task_id", "terminal_classification", "primary_container", "primary_id"],
       "properties": {
+        "item_id": {"type": "string", "minLength": 1},
+        "item_type": {"type": "string", "minLength": 1},
+        "owner_task_id": {"type": "string", "minLength": 1},
         "terminal_classification": {"enum": ["MAPPED", "TECHNICAL_ONLY", "DEPRECATED", "EXCLUDED", "BLOCKED", "UNRESOLVED"]},
-        "primary_container": {"enum": ["CURRENT_FEATURE", "NON_CURRENT_FUNCTION", "ISOLATED_EVIDENCE"]}
+        "primary_container": {"enum": ["CURRENT_FEATURE", "NON_CURRENT_FUNCTION", "ISOLATED_EVIDENCE"]},
+        "primary_id": {"type": "string", "minLength": 1}
       }
     },
     "human_review_request": {
@@ -188,8 +255,19 @@
       "properties": {
         "review_id": {"type": "string", "minLength": 1},
         "status": {"enum": ["PENDING", "COMPLETED"]},
-        "blocking": {"type": "boolean"}
-      }
+        "blocking": {"type": "boolean"},
+        "question": {"type": "string", "minLength": 1},
+        "affected_claim_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "blocking_decision_id": {"type": "string", "minLength": 1},
+        "task_id": {"type": "string", "minLength": 1},
+        "action": {"type": "string", "minLength": 1},
+        "target": {"type": "string", "minLength": 1},
+        "scope": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      },
+      "allOf": [{
+        "if": {"properties": {"blocking": {"const": true}}, "required": ["blocking"]},
+        "then": {"required": ["blocking_decision_id", "task_id", "action", "target", "scope"]}
+      }]
     },
     "chain_stage": {
       "type": "object",
@@ -215,10 +293,29 @@
         "line_start": {"type": ["integer", "null"], "minimum": 1},
         "line_end": {"type": ["integer", "null"], "minimum": 1},
         "evidence_type": {"type": "string", "minLength": 1},
-        "claim_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "claim_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "external_source": {"type": "boolean"},
         "external_access_decision_id": {"type": "string", "minLength": 1}
       }
+    },
+    "canonical_evidence_reference": {
+      "allOf": [
+        {"$ref": "#/$defs/evidence_reference"},
+        {
+          "type": "object",
+          "required": ["claim_ids"],
+          "properties": {
+            "claim_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+            "external_task_id": {"type": "string", "minLength": 1},
+            "external_action": {"type": "string", "minLength": 1},
+            "external_target": {"type": "string", "minLength": 1}
+          },
+          "allOf": [{
+            "if": {"properties": {"external_source": {"const": true}}, "required": ["external_source"]},
+            "then": {"required": ["external_access_decision_id", "external_task_id", "external_action", "external_target"]}
+          }]
+        }
+      ]
     },
     "feature": {
       "type": "object",
