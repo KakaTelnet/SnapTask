@@ -588,6 +588,7 @@ def output_alignment_graph_and_session() -> tuple[dict[str, object], dict[str, o
     """Build one valid graph that exercises every Task 11 output container and binding."""
     graph = PacketGraphHardeningRound2Contract().isolated_graph()
     session = packet_graph_session(status="ACCEPTED")
+    graph["roles"][0]["accessible_domains"] = ["reporting", "billing"]
 
     non_current = copy.deepcopy(packet_graph_feature())
     non_current.update(
@@ -4614,18 +4615,78 @@ class RenderLintCleanupContract(unittest.TestCase):
             index,
         )
         rows = {
-            cells[1]: cells
+            (cells[0], cells[1]): cells
             for line in index.splitlines()
-            if line.startswith("| reporting |")
+            if line.startswith("| reporting |") or line.startswith("| Not applicable |")
             for cells in ([cell.strip() for cell in line.strip("|").split("|")],)
         }
-        self.assertEqual(rows["web"][3], "feature-1")
-        self.assertEqual(rows["cli"][4], "feature-retired")
-        self.assertEqual(rows["job"][5], "isolated-1")
+        self.assertEqual(rows[("reporting", "web")][3], "feature-1")
+        self.assertEqual(rows[("reporting", "cli")][4], "feature-retired")
+        self.assertIn(("Not applicable", "job"), rows)
+        self.assertEqual(rows[("Not applicable", "job")][2], "surface-worker")
+        self.assertEqual(rows[("Not applicable", "job")][5], "isolated-1")
         self.assertEqual(index.count("feature-1"), 1)
         self.assertEqual(index.count("feature-retired"), 1)
         self.assertEqual(index.count("isolated-1"), 1)
+        for line in index.splitlines():
+            if line.startswith("| reporting |") or line.startswith("| billing |"):
+                self.assertNotIn("isolated-1", line)
         self.assertNotIn("Formats a retired report payload.", index)
+
+    def test_Task11Output_role_domain_index_uses_one_na_bucket_for_isolated_items(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            graph, session = output_alignment_graph_and_session()
+            self.assertEqual(self.tool.validate_graph(graph, session), [])
+            text = self.tool.render_markdown(self.snapshot(Path(temp_dir)), graph)
+
+        indexes = (
+            text.split("### Role-by-domain index", 1)[1].split(
+                "## Product-surface map", 1
+            )[0],
+            text.split("### Role-by-domain coverage", 1)[1].split(
+                "### Domain-by-surface coverage", 1
+            )[0],
+        )
+        for index in indexes:
+            rows = {
+                cells[1]: cells
+                for line in index.splitlines()
+                if line.startswith("| role-operator |")
+                for cells in ([cell.strip() for cell in line.strip("|").split("|")],)
+            }
+            self.assertEqual(rows["reporting"][2], "feature-1")
+            self.assertEqual(rows["reporting"][3], "feature-retired")
+            self.assertNotIn("isolated-1", rows["reporting"])
+            self.assertNotIn("isolated-1", rows["billing"])
+            self.assertNotIn("feature-", rows["billing"][2])
+            self.assertNotIn("feature-", rows["billing"][3])
+            self.assertNotIn("feature-", rows["Not applicable"][2])
+            self.assertNotIn("feature-", rows["Not applicable"][3])
+            self.assertEqual(rows["Not applicable"][4], "isolated-1")
+            self.assertEqual(index.count("isolated-1"), 1)
+
+        graph, session = output_alignment_graph_and_session()
+        graph["roles"][0]["accessible_domains"] = []
+        self.assertEqual(self.tool.validate_graph(graph, session), [])
+        with tempfile.TemporaryDirectory() as temp_dir:
+            text = self.tool.render_markdown(self.snapshot(Path(temp_dir)), graph)
+        indexes = (
+            text.split("### Role-by-domain index", 1)[1].split(
+                "## Product-surface map", 1
+            )[0],
+            text.split("### Role-by-domain coverage", 1)[1].split(
+                "### Domain-by-surface coverage", 1
+            )[0],
+        )
+        for index in indexes:
+            self.assertEqual(
+                sum(
+                    line.startswith("| role-operator | Not applicable |")
+                    for line in index.splitlines()
+                ),
+                1,
+            )
+            self.assertEqual(index.count("isolated-1"), 1)
 
     def test_Task11Output_scope_uses_external_authorization_not_human_review(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

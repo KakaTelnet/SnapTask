@@ -1174,16 +1174,49 @@ class FeatureMapExecutableReferenceAlignmentContract(unittest.TestCase):
             section,
         )
         rows = {
-            cells[1]: cells
+            (cells[0], cells[1]): cells
             for line in section.splitlines()
-            if line.startswith("| reporting |")
+            if line.startswith("| reporting |") or line.startswith("| Not applicable |")
             for cells in ([cell.strip() for cell in line.strip("|").split("|")],)
         }
-        self.assertEqual(rows["web"][3], "feature-1")
-        self.assertEqual(rows["cli"][4], "feature-retired")
-        self.assertEqual(rows["job"][5], "isolated-1")
+        self.assertEqual(rows[("reporting", "web")][3], "feature-1")
+        self.assertEqual(rows[("reporting", "cli")][4], "feature-retired")
+        self.assertIn(("Not applicable", "job"), rows)
+        self.assertEqual(rows[("Not applicable", "job")][2], "surface-worker")
+        self.assertEqual(rows[("Not applicable", "job")][5], "isolated-1")
         for primary_id in ("feature-1", "feature-retired", "isolated-1"):
             self.assertEqual(section.count(primary_id), 1)
+        for line in section.splitlines():
+            if line.startswith("| reporting |") or line.startswith("| billing |"):
+                self.assertNotIn("isolated-1", line)
+
+    def test_role_domain_rows_isolate_items_in_one_not_applicable_bucket(self) -> None:
+        text = self.render_alignment_graph()
+        sections = (
+            text.split("### Role-by-domain index", 1)[1].split(
+                "## Product-surface map", 1
+            )[0],
+            text.split("### Role-by-domain coverage", 1)[1].split(
+                "### Domain-by-surface coverage", 1
+            )[0],
+        )
+        for section in sections:
+            rows = {
+                cells[1]: cells
+                for line in section.splitlines()
+                if line.startswith("| role-operator |")
+                for cells in ([cell.strip() for cell in line.strip("|").split("|")],)
+            }
+            self.assertEqual(rows["reporting"][2], "feature-1")
+            self.assertEqual(rows["reporting"][3], "feature-retired")
+            self.assertNotIn("isolated-1", rows["reporting"])
+            self.assertNotIn("isolated-1", rows["billing"])
+            self.assertNotIn("feature-", rows["billing"][2])
+            self.assertNotIn("feature-", rows["billing"][3])
+            self.assertNotIn("feature-", rows["Not applicable"][2])
+            self.assertNotIn("feature-", rows["Not applicable"][3])
+            self.assertEqual(rows["Not applicable"][4], "isolated-1")
+            self.assertEqual(section.count("isolated-1"), 1)
 
     def test_external_rows_compose_authorization_binding_not_human_review(self) -> None:
         text = self.render_alignment_graph()

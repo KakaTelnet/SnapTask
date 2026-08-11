@@ -5475,6 +5475,43 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
     domains = sorted(
         {str(feature.get("domain")) for feature in all_features if feature.get("domain")}
     )
+
+    def role_domain_index_rows() -> list[tuple[Any, Any, Any, Any, Any]]:
+        rows = []
+        for role in roles:
+            role_id = role.get("role_id")
+            accessible_domains = list(role.get("accessible_domains", []))
+            role_isolated = sorted(
+                {
+                    str(item.get("item_id"))
+                    for item in isolated
+                    if role_id in item.get("role_ids", [])
+                }
+            )
+            for domain in accessible_domains:
+                rows.append(
+                    (
+                        role_id,
+                        domain,
+                        sorted(
+                            str(feature.get("feature_id"))
+                            for feature in current_features
+                            if role_id in feature.get("roles", [])
+                            and feature.get("domain") == domain
+                        ),
+                        sorted(
+                            str(feature.get("feature_id"))
+                            for feature in non_current
+                            if role_id in feature.get("roles", [])
+                            and feature.get("domain") == domain
+                        ),
+                        [],
+                    )
+                )
+            if role_isolated or not accessible_domains:
+                rows.append((role_id, "Not applicable", [], [], role_isolated))
+        return rows
+
     lines = ["# Product Feature Map", ""]
 
     _append_section(lines, MARKDOWN_SECTION_TITLES[0])
@@ -5611,21 +5648,18 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
         )
     )
     lines.extend(("", "### Role-by-domain index", ""))
-    role_domain_rows = []
-    for role in roles:
-        role_id = role.get("role_id")
-        role_isolated = [item.get("item_id") for item in isolated if role_id in item.get("role_ids", [])]
-        for domain in role.get("accessible_domains", []) or ["Not applicable"]:
-            role_domain_rows.append(
-                (
-                    role_id,
-                    domain,
-                    [feature.get("feature_id") for feature in current_features if role_id in feature.get("roles", []) and feature.get("domain") == domain],
-                    [feature.get("feature_id") for feature in non_current if role_id in feature.get("roles", []) and feature.get("domain") == domain],
-                    role_isolated,
-                )
-            )
-    lines.extend(_markdown_table(("Role ID", "Domain", "Current feature IDs", "Non-current feature IDs", "Isolated item IDs"), role_domain_rows))
+    lines.extend(
+        _markdown_table(
+            (
+                "Role ID",
+                "Domain",
+                "Current feature IDs",
+                "Non-current feature IDs",
+                "Isolated item IDs",
+            ),
+            role_domain_index_rows(),
+        )
+    )
     lines.append("")
 
     _append_section(lines, MARKDOWN_SECTION_TITLES[7])
@@ -5801,35 +5835,10 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
     coverage_rows = [(key.replace("_", " ").title(), value) for key, value in sorted(coverage.items())]
     lines.extend(_markdown_table(("Coverage measure", "Value"), coverage_rows))
     lines.extend(("", "### Role-by-domain coverage", ""))
-    coverage_role_rows = []
-    for role in roles:
-        role_id = role.get("role_id")
-        for domain in role.get("accessible_domains", []) or ["Not applicable"]:
-            coverage_role_rows.append(
-                (
-                    role_id,
-                    domain,
-                    [
-                        feature.get("feature_id")
-                        for feature in current_features
-                        if role_id in feature.get("roles", []) and feature.get("domain") == domain
-                    ],
-                    [
-                        feature.get("feature_id")
-                        for feature in non_current
-                        if role_id in feature.get("roles", []) and feature.get("domain") == domain
-                    ],
-                    [
-                        item.get("item_id", item.get("feature_id"))
-                        for item in isolated
-                        if role_id in item.get("role_ids", [])
-                    ],
-                )
-            )
     lines.extend(
         _markdown_table(
             ("Role ID", "Domain", "Current features", "Non-current features", "Isolated items"),
-            coverage_role_rows,
+            role_domain_index_rows(),
         )
     )
 
@@ -5846,10 +5855,6 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
     isolated_by_id = {
         str(item.get("item_id")): item for item in isolated
     }
-    role_domains = {
-        str(role.get("role_id")): [str(domain) for domain in role.get("accessible_domains", [])]
-        for role in roles
-    }
     domain_surface_index: dict[tuple[str, str], dict[str, list[str]]] = {}
     for surface_id, surface in surface_by_id.items():
         terminal = surface.get("terminal_classification")
@@ -5864,14 +5869,7 @@ def render_markdown(snapshot: Mapping[str, Any], graph: Mapping[str, Any]) -> st
                 domains_for_reference = [str(non_current_by_id[reference_id].get("domain"))]
                 container_key = "non_current"
             elif terminal == "ISOLATED_EVIDENCE" and reference_id in isolated_by_id:
-                isolated_item = isolated_by_id[reference_id]
-                domains_for_reference = sorted(
-                    {
-                        domain
-                        for role_id in isolated_item.get("role_ids", [])
-                        for domain in role_domains.get(str(role_id), [])
-                    }
-                ) or ["Not applicable"]
+                domains_for_reference = ["Not applicable"]
                 container_key = "isolated"
             if container_key is None:
                 continue
