@@ -118,6 +118,8 @@ validated graph remains the sole rendering input.
 | `contrary_evidence_refs` | Contrary canonical evidence IDs. |
 | `coverage_refs` | Investigation-item IDs covered by the feature. |
 | `unknowns` | Residual bounded unknowns after required research. |
+| `material_conflicts` | Material comparable-production conflicts and their evidence. |
+| `high_impact_assessment` | Main-Agent risk categories, second-investigation decision, and rationale. |
 
 Every current and non-current feature renders all stored feature fields plus entries and channels,
 trigger and preconditions, inputs, outputs and observable results, normal flow, branches, failures,

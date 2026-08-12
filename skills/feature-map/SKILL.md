@@ -24,6 +24,8 @@ The main Agent always owns the global product model, role structure, investigati
 
 Subagents return bounded packets. Subagents must not modify the shared graph, make final product judgments, directly address the user, spawn nested workers, install dependencies, build, run tests, start services, execute repository or project scripts, expand their assigned scope, access external sources without approval, or write to the analyzed project. Treat out-of-scope clues as boundary observations. The main Agent is the sole dispatcher and the only Agent that presents permission questions to the user.
 
+When `session-next` returns a dispatch wave, start one Subagent per wave item in that work cycle and preserve the returned blinding and scope boundaries. Give no Subagent sibling packets or global adjudication state; wait for the bounded wave, persist every submission event, and let the main Agent compare and merge only after structural validation.
+
 ## Follow the per-turn loop
 
 Execute this loop on every turn, including resumed turns:
@@ -34,9 +36,14 @@ load session -> validate snapshot -> session-status -> session-next
 -> perform one allowed action -> session-record -> session-checkpoint -> respond
 ```
 
-Use `snapshot` to verify snapshot identity, `session-status` to read current state, and `session-next` to obtain the legal next action. Load focus, decisions, permissions, phase, pending question, and task state from the session rather than conversation memory. Load only the current graph slice and the references linked for the active phase.
+Validate snapshot identity from the trusted current snapshot record on every cycle; invoke `snapshot` only in SNAPSHOT and FINAL_VALIDATION. Use `session-status` to read current state and `session-next` to obtain the legal next action. Load focus, decisions, permissions, phase, pending question, and task state from the session rather than conversation memory. Load only the current graph slice and the references linked for the active phase.
 
 Perform exactly one allowed action. Persist its decision, evidence, task, result, or failure with `session-record`; then run `session-checkpoint` before responding. Permit only one pending user question, record it before asking, and interpret the next user answer only against that question. Use `session-transition` only after prerequisites pass and `session-invalidate` when snapshot or decision drift invalidates dependent work.
+
+Treat the structured `session-next` result as the executable next-action contract. Use any returned
+event or task template directly; do not inspect the tool implementation or schemas to reconstruct a
+payload during normal operation. If the returned action cannot be executed, record that bounded
+failure and checkpoint instead of exploring unrelated internals or attempting later phases.
 
 ## Load references by phase
 
@@ -69,6 +76,8 @@ Default to static reading and clearly non-mutating queries. Ask separately befor
 Access to an external source always requires explicit user approval, even for read-only access. Record external links as leads until approved. Ask before any degraded mode that removes a core source area, state enforcement, independent investigation, or independent omission audit.
 
 Treat human review as non-blocking by default. Continue through omission audit and final output unless the user explicitly asks to wait; record review requests and re-adjudicate any returned evidence through the main Agent.
+
+When comparative omission audit reports gaps, apply its durable invalidation cause, dispatch the returned bounded omission-remediation task, and merge its accepted packet through the main Agent. Preserve the original reconnaissance and existing valid graph semantics; never loop by reusing the old packet or copy audit prose directly into the product map.
 
 ## Complete and respond
 

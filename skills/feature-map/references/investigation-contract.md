@@ -78,6 +78,68 @@ Create tasks through `task-created` with `status` equal to `PLANNED`. Task proto
 exactly 1.0 and every task belongs to the current session_id and snapshot_id. Use the current
 session task shape without a parallel task schema.
 
+Treat `session-next` as the executable authority for the next state action. When `session-next`
+returns `event_template`, write that exact object to the event file and change only fields
+explicitly marked for main-Agent input. The initial reconnaissance template uses `permissions` as
+an object registry, never an array. Do not inspect `feature_map_tool.py` or a JSON schema to
+discover an event or task payload during normal operation. A missing or unusable template is a
+deterministic-tool failure to record; it is not a reason to reverse-engineer the implementation.
+
+For `DISPATCH_SUBAGENT_AND_SUBMIT`, give the Subagent the returned `task` and `packet_template`;
+fill every null semantic field from evidence, then persist `submission_event_template` exactly. For
+`DISPATCH_SUBAGENT_WAVE_AND_SUBMIT`, dispatch one Subagent per `wave` item in the same work cycle.
+Give each Subagent only its own task, packet template, item templates, and authorized scope; never
+expose sibling packets or blinded findings. Persist every packet and exact submission event before
+ending the cycle; do not partially submit a wave. The main Agent retains all cross-task comparison,
+normalization, and adjudication.
+For
+`CORRECT_AND_VALIDATE_PACKET`, correct only the returned `validation_errors` against
+`packet_template` and run `validate-packet` in the same bounded correction transaction. Treat
+`correction_allowed_fields` as an exact allowlist and preserve every other field from
+`rejected_packet_path`; the deterministic validator rejects a lossy replacement even when the
+replacement is otherwise schema-valid.
+Use every returned `packet_item_templates` object as the exact shape for repeated nested items;
+replace its placeholder values but do not replace an object with a path string. Never run
+`validate-packet` while the task is `RUNNING`: persist the packet and the returned submission event
+in the same work cycle. If `session-next` returns `SUBMIT_EXISTING_PACKET`, persist its
+`event_template` exactly without redispatching; only a later `VALIDATE_PACKET` action validates the
+submitted packet.
+
+Treat a surface ID as one observable product entry or trigger, not as a channel label shared by
+unrelated functions. Candidate-function `surface_ids` may cite only discovered surface IDs and one
+surface ID may not be owned by multiple candidate functions. Use distinct stable IDs such as
+per-route, per-command, per-job, or per-event entries while retaining the channel in descriptive
+fields. Set `production_reachability` to exactly `REACHABLE`, `UNREACHABLE`, or `UNKNOWN` from
+static evidence. A `REACHABLE` candidate surface must terminate in a current or non-current product
+function backed by reachable code; it cannot be erased into isolated evidence. Packet role
+capabilities and candidate-function role assignments form one bidirectional set and must reconcile
+without inventing a global adjudication.
+
+For `BUILD_PRODUCT_MODEL`, derive the bounded product boundary, roles, semantic domains, surfaces,
+capability candidates, referrals, unresolved questions, and fanout recommendation from every path in
+`input_packet_paths`. The first broad-and-deep reconnaissance remains the global base; each later
+omission-remediation packet augments it and never replaces it. Write the returned `product_model_template` to `output_path`, replacing null
+semantic values with evidence-backed content, then persist `artifact_event_template` exactly. For
+`PLAN_INVESTIGATIONS`, write `plan_template` to `output_path` and make one explicit
+`fanout_decision`: use `RECONNAISSANCE_ONLY` with zero tasks only when one small semantic product
+boundary needs no ordinary domain Subagent; otherwise use `DOMAIN_TASKS` and instantiate complete,
+non-overlapping tasks from `task_item_template`. Bind the plan to the exact `source_packets` set; a
+new remediation packet makes an older plan stale and requires a fresh planning judgment.
+`REPAIR_INVESTIGATION_PLAN` changes only returned
+`validation_errors`. In `DOMAIN_INVESTIGATION`, follow each returned task action and persist
+`CLOSE_INVESTIGATION_PLAN.event_template` only after every planned task is `ACCEPTED` or `BLOCKED`.
+
+For `PLAN_DEEP_RESEARCH`, write the returned plan unchanged; execute every Low-confidence,
+material-conflict, and required high-impact task, preserving sibling task blinding. Merge accepted
+packets through `MERGE_DEEP_RESEARCH`, add each returned investigation-item template to its owning
+task, and re-adjudicate the affected graph claims before recording completion.
+
+For `DISPATCH_BLIND_OMISSION_AUDIT`, do not expose the draft graph; the same independent auditor
+receives the blind artifact and graph only in `DISPATCH_COMPARATIVE_OMISSION_AUDIT`. Record
+`RECORD_CLEAR_OMISSION_AUDIT.artifact_event_template` only for a validated CLEAR comparison; for
+GAPS_FOUND, apply `INVALIDATE_OMISSION_GAPS.cause_template` and resume from its earliest affected
+phase. Audit findings remain investigation inputs and never become final graph claims directly.
+
 | Task field | Required content |
 | --- | --- |
 | `task_id` | Stable unique task identifier. |
@@ -167,7 +229,9 @@ A packet reports suggested_state and suggested_confidence only; the main Agent a
 feature IDs and makes every final state and confidence judgment. validate-packet rejects missing
 fields, cross-snapshot evidence, unauthorized paths or commands, and evidence outside primary_scope
 or authorized_lookup_scope. It also rejects task or scope drift, duplicate IDs, forbidden action
-declarations that are incomplete or true, and permission bindings that do not match valid decisions.
+declarations that are incomplete or true, permission bindings that do not match valid decisions,
+channel-wide surface IDs shared by multiple candidate functions, and packet role/candidate links
+that do not reconcile.
 
 Every referral emitted by a packet has classification PENDING_MAIN until the main Agent classifies
 it. Each `boundary_observation` references a packet referral ID. A packet never assigns a new task,
@@ -286,6 +350,15 @@ tests, flags, declared functions, isolated evidence, dead-code assessments, feat
 splits, and confidence. Material audit findings reopen the relevant investigation phase and never
 enter final Markdown directly. Omission audit never substitutes for required conflict or
 high-impact independent investigation.
+
+For `GAPS_FOUND`, persist `INVALIDATE_OMISSION_GAPS.cause_template`; it always reopens
+`INITIAL_RECONNAISSANCE` and carries a durable remediation identity, finding IDs, candidate leads,
+blind/comparison digests, and the blind auditor's bounded evidence paths. `session-next` then creates
+one `omission-remediation` Subagent task instead of reusing the original packet or repeating the
+whole-project reconnaissance. The task processes every finding and returns one structurally
+validated packet. The main Agent rebuilds the product model from the original and remediation
+packets, replans against their exact packet set, and applies `NORMALIZE_ACCEPTED_PACKET_DELTA` before
+revalidating the graph. Findings remain investigation inputs until code-backed evidence is merged.
 
 ## Convergence
 

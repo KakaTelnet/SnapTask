@@ -194,6 +194,16 @@ non-blocking human review does not prevent completion.
 
 ## Final validation, render, and cleanup
 
+Treat the structured actions as the only legal executable path:
+
+- `CAPTURE_INITIAL_SNAPSHOT`: write the returned `request_template` to the returned request path, run the returned `snapshot` command template, then run the returned `session-resume` template. Never substitute an evaluator or host source fingerprint for this canonical snapshot.
+- `BIND_INITIAL_SNAPSHOT`: bind only the canonical `snapshot.json` named by the action.
+- `RECORD_INITIAL_SNAPSHOT`: record the returned artifact event unchanged; only then transition to `GOVERNANCE`.
+- `BUILD_INVENTORY`: run the returned deterministic `inventory` command arguments and do not synthesize inventory fields manually.
+- `RECORD_INVENTORY`: record the returned artifact event unchanged; only then transition to `INITIAL_RECONNAISSANCE`.
+- `RECORD_FINAL_VALID_FEATURE_GRAPH`: record the returned current-snapshot graph artifact unchanged. `SNAPSHOT_DRIFT` requires a new snapshot-bound analysis and forbids publishing stale findings.
+- `RENDER_DRAFT`, `LINT_DRAFT`, and `PUBLISH_MARKDOWN`: execute the returned command arguments in that exact order. Publication is legal only after the current draft digest is registered as linted.
+
 Validate the session, task graph, evidence graph, feature IDs, evidence, chain_coverage, state,
 confidence, coverage, and statistics. Recheck snapshot stability, address separation, artifact
 lineage, terminal classifications, container exclusivity, canonical evidence, sensitive patterns,

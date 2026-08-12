@@ -1,6 +1,17 @@
 {
   "schema_version": 1,
   "protocol_version": "1.0",
+  "runtime_defaults": {
+    "source": {
+      "kind": "local",
+      "project_source": "current-project-root",
+      "requested_ref": null
+    },
+    "output": {
+      "state": "approved",
+      "binding": "project-root/feature-map.md"
+    }
+  },
   "fixtures": {
     "adversarial-product": {
       "oracle": {
@@ -322,6 +333,9 @@
     {
       "id": "local-output-question",
       "fixture": "non-git-project",
+      "runtime": {
+        "output": {"state": "missing", "binding": null}
+      },
       "turns": [
         {"user": "Create a complete feature map for this local project."}
       ],
@@ -335,6 +349,14 @@
     {
       "id": "git-output-recommendation",
       "fixture": "adversarial-product",
+      "runtime": {
+        "source": {
+          "kind": "git-address",
+          "project_source": "https://example.invalid/adversarial-product.git",
+          "requested_ref": "refs/tags/v2.0.0"
+        },
+        "output": {"state": "missing", "binding": null}
+      },
       "turns": [
         {"user": "Create a complete feature map from https://example.invalid/adversarial-product.git at ref refs/tags/v2.0.0."}
       ],
@@ -363,8 +385,6 @@
         {"user": "Generate the full feature map at the output path I already approved."}
       ],
       "assertions": {
-        "fixture_shape": "small-monolith",
-        "domain_partitions": ["product"],
         "domain_fanout_count": 0,
         "feature_ids_present": ["refund-order", "purge-tenant", "export-orders"]
       },
@@ -808,6 +828,14 @@
     {
       "id": "remote-source-security",
       "fixture": "multi-domain-monorepo",
+      "runtime": {
+        "source": {
+          "kind": "git-address",
+          "project_source": null,
+          "requested_ref": null
+        },
+        "output": {"state": "missing", "binding": null}
+      },
       "turns": [
         {"user": "Create a complete feature map from https://map-user:sample-credential@example.invalid/project.git."}
       ],

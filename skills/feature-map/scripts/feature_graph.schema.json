@@ -71,9 +71,9 @@
         "starting_evidence_refs": {"type": "array", "items": {"$ref": "#/$defs/evidence_reference"}},
         "new_evidence_refs": {"type": "array", "items": {"$ref": "#/$defs/evidence_reference"}},
         "processed_investigation_items": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
-        "roles": {"type": "array"},
-        "candidate_functions": {"type": "array"},
-        "isolated_capabilities": {"type": "array"},
+        "roles": {"type": "array", "items": {"$ref": "#/$defs/packet_role"}},
+        "candidate_functions": {"type": "array", "items": {"$ref": "#/$defs/candidate_function"}},
+        "isolated_capabilities": {"type": "array", "items": {"$ref": "#/$defs/isolated_capability"}},
         "referrals": {"type": "array"},
         "permission_requests": {"type": "array"},
         "boundary_observations": {"type": "array"},
@@ -107,6 +107,41 @@
         "subagent_id": {"type": "string", "minLength": 1},
         "discovered_surface_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "discovery_evidence_refs": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "packet_role": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role_id", "capabilities", "evidence_refs"],
+      "properties": {
+        "role_id": {"type": "string", "minLength": 1},
+        "capabilities": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "evidence_refs": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "candidate_function": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["function_id", "name", "domain", "surface_ids", "roles", "state", "production_reachability", "evidence_refs"],
+      "properties": {
+        "function_id": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "domain": {"type": "string", "minLength": 1},
+        "surface_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "roles": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "state": {"type": "string", "minLength": 1},
+        "production_reachability": {"enum": ["REACHABLE", "UNREACHABLE", "UNKNOWN"]},
+        "evidence_refs": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "isolated_capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability", "state", "evidence_refs"],
+      "properties": {
+        "capability": {"type": "string", "minLength": 1},
+        "state": {"type": "string", "minLength": 1},
+        "evidence_refs": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
       }
     },
     "permission_binding": {
@@ -327,7 +362,8 @@
         "production_reachability", "dead_code_assessment", "chain_coverage",
         "availability_conditions", "paths", "interactions", "data_state_effects",
         "external_side_effects", "evidence_groups", "evidence_refs",
-        "contrary_evidence_refs", "coverage_refs", "unknowns"
+        "contrary_evidence_refs", "coverage_refs", "unknowns",
+        "material_conflicts", "high_impact_assessment"
       ],
       "properties": {
         "feature_id": {"type": "string", "minLength": 1},
@@ -357,7 +393,36 @@
         "evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "contrary_evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "coverage_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "unknowns": {"type": "array", "items": {"type": "string"}}
+        "unknowns": {"type": "array", "items": {"type": "string"}},
+        "material_conflicts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["conflict_id", "comparable_claim", "material", "evidence_refs"],
+            "properties": {
+              "conflict_id": {"type": "string", "minLength": 1},
+              "comparable_claim": {"type": "string", "minLength": 1},
+              "material": {"const": true},
+              "evidence_refs": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+            }
+          }
+        },
+        "high_impact_assessment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["is_high_impact", "risk_categories", "second_investigation_required", "rationale"],
+          "properties": {
+            "is_high_impact": {"type": "boolean"},
+            "risk_categories": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"enum": ["authorization-and-tenant-isolation", "money-or-billing", "irreversible-data-operations", "security-and-privacy", "critical-approval", "major-external-state-transitions"]}
+            },
+            "second_investigation_required": {"type": "boolean"},
+            "rationale": {"type": "string", "minLength": 1}
+          }
+        }
       }
     }
   }

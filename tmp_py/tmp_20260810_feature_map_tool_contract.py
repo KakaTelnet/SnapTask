@@ -484,6 +484,13 @@ def packet_graph_feature() -> dict[str, object]:
         "contrary_evidence_refs": [],
         "coverage_refs": ["item-1"],
         "unknowns": [],
+        "material_conflicts": [],
+        "high_impact_assessment": {
+            "is_high_impact": False,
+            "risk_categories": [],
+            "second_investigation_required": False,
+            "rationale": "No high-impact consequence is established by current evidence.",
+        },
     }
 
 
@@ -895,6 +902,13 @@ class CliSchemaContract(unittest.TestCase):
             with self.assertRaisesRegex(tool.ContractError, "JSON object"):
                 tool.load_json(source)
 
+    def test_CliSchema_load_json_accepts_utf8_bom_from_windows_powershell(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "powershell.json"
+            source.write_bytes(b"\xef\xbb\xbf" + b'{"schema_version": 1}\r\n')
+            self.assertEqual(tool.load_json(source), {"schema_version": 1})
+
     def test_CliSchema_atomic_text_failure_preserves_destination_and_cleans_temp(self) -> None:
         tool = load_tool()
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -953,6 +967,7 @@ class CliSchemaContract(unittest.TestCase):
             {
                 "investigation_packet", "chain_stage", "evidence_reference", "feature",
                 "permission_binding", "observed_command", "coverage_source", "role",
+                "packet_role", "candidate_function", "isolated_capability",
                 "surface", "isolated_evidence", "investigation_item", "human_review_request",
                 "isolated_reachability_search", "isolated_dead_code_assessment",
                 "reachability_checks",
@@ -1365,6 +1380,61 @@ class PacketGraphContract(unittest.TestCase):
             corrected = self.tool.load_session(session_root)
             self.assertEqual(corrected["task_registry"]["task-1"]["status"], "CORRECTION_REQUESTED")
             self.assertEqual(corrected["task_registry"]["task-1"]["correction_count"], 1)
+            correction_task = corrected["task_registry"]["task-1"]
+            self.assertEqual(correction_task["correction_allowed_fields"], ["conclusion"])
+            rejected_path = session_root / correction_task["rejected_packet_path"]
+            self.assertTrue(rejected_path.is_file())
+            rejected_packet = json.loads(rejected_path.read_text(encoding="utf-8"))
+            self.assertEqual(rejected_packet, invalid)
+            packet_path.write_text(json.dumps(packet_graph_packet()), encoding="utf-8")
+            accepted_process = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "validate-packet", "--session-root", str(session_root), "--packet", str(packet_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(accepted_process.returncode, 0, (accepted_process.stdout, accepted_process.stderr))
+            accepted = self.tool.load_session(session_root)
+            self.assertEqual(accepted["task_registry"]["task-1"]["status"], "ACCEPTED")
+            self.assertNotIn("last_packet_errors", accepted["task_registry"]["task-1"])
+
+            session = packet_graph_session()
+            self.tool.save_session(session_root, session)
+            invalid = packet_graph_packet()
+            invalid.pop("conclusion")
+            packet_path.write_text(json.dumps(invalid), encoding="utf-8")
+            first = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "validate-packet", "--session-root", str(session_root), "--packet", str(packet_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(first.returncode, 2)
+            lossy = packet_graph_packet()
+            lossy["new_evidence_refs"] = []
+            lossy["candidate_functions"] = []
+            packet_path.write_text(json.dumps(lossy), encoding="utf-8")
+            rejected_loss = subprocess.run(
+                [sys.executable, str(TOOL_PATH), "validate-packet", "--session-root", str(session_root), "--packet", str(packet_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(rejected_loss.returncode, 2, (rejected_loss.stdout, rejected_loss.stderr))
+            self.assertIn("outside correction scope", rejected_loss.stderr)
+            blocked_loss = self.tool.load_session(session_root)
+            self.assertEqual(blocked_loss["task_registry"]["task-1"]["status"], "BLOCKED")
+
+            session = packet_graph_session()
+            self.tool.save_session(session_root, session)
+            invalid.pop("conclusion", None)
+            packet_path.write_text(json.dumps(invalid), encoding="utf-8")
+            subprocess.run(
+                [sys.executable, str(TOOL_PATH), "validate-packet", "--session-root", str(session_root), "--packet", str(packet_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
 
             second = subprocess.run(
                 [sys.executable, str(TOOL_PATH), "validate-packet", "--session-root", str(session_root), "--packet", str(packet_path)],
@@ -2411,6 +2481,14 @@ class SessionStateContract(unittest.TestCase):
             self.assertIsNone(session["focus_lock"]["requested_ref"])
             self.assertIsNone(session["focus_lock"]["output_language"])
             self.assertEqual(session["pending_question"]["decision_key"], "output_path")
+            self.assertEqual(
+                session["pending_question"]["recommended_output_path"],
+                str((root / "project" / "feature-map.md").resolve()),
+            )
+            self.assertIn(
+                str((root / "project" / "feature-map.md").resolve()),
+                session["pending_question"]["prompt"],
+            )
             self.assertEqual(self.tool.load_session(session_root), session)
             self.assertTrue((session_root / "checkpoint.jsonl").is_file())
             self.assertEqual(self.tool.validate_session(session), [])
@@ -2501,7 +2579,13 @@ class SessionStateContract(unittest.TestCase):
         }
         for current, target in zip(self.PHASES, self.PHASES[1:]):
             session["current_phase"] = current
-            if target == "PRODUCT_MODEL":
+            if target == "GOVERNANCE":
+                self.assertIn("stable recorded snapshot", " ".join(self.tool.allowed_transition(session, target)))
+                self._record_artifact(session, "snapshot-1", "snapshot", status="STABLE", stable=True)
+            elif target == "INITIAL_RECONNAISSANCE":
+                self.assertIn("valid deterministic inventory", " ".join(self.tool.allowed_transition(session, target)))
+                self._record_artifact(session, "inventory-1", "inventory", status="VALID")
+            elif target == "PRODUCT_MODEL":
                 self.assertIn("accepted reconnaissance", " ".join(self.tool.allowed_transition(session, target)))
                 self._record_artifact(session, "recon-1", "reconnaissance", status="ACCEPTED")
             elif target == "NORMALIZATION":
@@ -2528,6 +2612,12 @@ class SessionStateContract(unittest.TestCase):
                             {"kind": "task-transitioned", "task_id": task_id, "to": status},
                         )
                     session["task_registry"][task_id]["status"] = "ACCEPTED"
+                self._record_artifact(
+                    session,
+                    "deep-research-1",
+                    "deep_research",
+                    status="COMPLETE",
+                )
             elif target == "FINAL_VALIDATION":
                 self.assertIn("clear comparative audit", " ".join(self.tool.allowed_transition(session, target)))
                 self._record_artifact(session, "audit-1", "omission_audit", outcome="CLEAR")
@@ -2544,6 +2634,856 @@ class SessionStateContract(unittest.TestCase):
             self.assertTrue(self.tool.allowed_transition(session, current))
             if target != self.PHASES[-1]:
                 self.assertTrue(self.tool.allowed_transition(session, self.PHASES[-1]))
+
+    def test_SessionState_next_action_supplies_executable_reconnaissance_workflow(self) -> None:
+        session = minimal_session()
+        session["current_phase"] = "INITIAL_RECONNAISSANCE"
+        session["snapshot_id"] = "snapshot-1"
+        session["focus_lock"]["snapshot_identity"] = "snapshot-1"
+        session["focus_lock"]["snapshot_stable"] = True
+        action = self.tool.next_action(session)
+        self.assertEqual(action["kind"], "CREATE_RECONNAISSANCE_TASK")
+        event = action["event_template"]
+        self.assertEqual(event["kind"], "task-created")
+        self.assertEqual(self.tool.validate_session(session), [])
+        self.tool.record_event(session, event)
+        task_id = event["task"]["task_id"]
+        self.assertEqual(session["task_registry"][task_id]["permissions"], {})
+        ready = self.tool.next_action(session)
+        self.assertEqual(ready["kind"], "TRANSITION_TASK")
+        self.assertEqual(
+            ready["event_template"],
+            {"kind": "task-transitioned", "task_id": task_id, "to": "READY"},
+        )
+        self.tool.record_event(session, ready["event_template"])
+        running = self.tool.next_action(session)
+        self.assertEqual(running["kind"], "TRANSITION_TASK")
+        self.assertEqual(
+            running["event_template"],
+            {"kind": "task-transitioned", "task_id": task_id, "to": "RUNNING"},
+        )
+        self.tool.record_event(session, running["event_template"])
+        dispatch = self.tool.next_action(session)
+        self.assertEqual(dispatch["kind"], "DISPATCH_SUBAGENT_AND_SUBMIT")
+        self.assertEqual(dispatch["task_id"], task_id)
+        self.assertEqual(dispatch["packet_path"], f"packets/{task_id}.json")
+        packet_required = set(
+            json.loads(GRAPH_SCHEMA_PATH.read_text(encoding="utf-8"))["$defs"]
+            ["investigation_packet"]["required"]
+        )
+        self.assertEqual(set(dispatch["packet_template"]), packet_required)
+        self.assertEqual(dispatch["packet_template"]["permissions"], [])
+        self.assertIsNone(dispatch["packet_template"]["conclusion"])
+        self.assertEqual(dispatch["packet_template"]["suggested_state"], "Uncertain or conflicting")
+        self.assertEqual(dispatch["packet_template"]["suggested_confidence"], "Low")
+        self.assertIn("empty", dispatch["commands_observed_rule"])
+        item_templates = dispatch["packet_item_templates"]
+        self.assertEqual(
+            set(item_templates),
+            {
+                "evidence_reference",
+                "referral",
+                "boundary_observation",
+                "role",
+                "candidate_function",
+                "isolated_capability",
+                "surface_rule",
+            },
+        )
+        self.assertEqual(item_templates["referral"]["classification"], "PENDING_MAIN")
+        self.assertEqual(
+            set(item_templates["evidence_reference"]),
+            {"evidence_id", "snapshot_id", "path", "symbol", "line_start", "line_end", "evidence_type"},
+        )
+        self.assertEqual(
+            dispatch["packet_template"]["primary_scope"],
+            event["task"]["primary_scope"],
+        )
+        self.assertEqual(
+            dispatch["submission_event_template"],
+            {"kind": "task-transitioned", "task_id": task_id, "to": "SUBMITTED"},
+        )
+        with tempfile.TemporaryDirectory(prefix="feature-map-existing-packet-") as raw:
+            root = Path(raw)
+            (root / "packets").mkdir()
+            (root / "packets" / f"{task_id}.json").write_text("{}\n", encoding="utf-8")
+            existing = self.tool.next_action(session, root)
+            self.assertEqual(existing["kind"], "SUBMIT_EXISTING_PACKET")
+            self.assertEqual(existing["packet_path"], f"packets/{task_id}.json")
+            self.assertEqual(existing["event_template"], dispatch["submission_event_template"])
+        session["task_registry"][task_id].update(
+            status="CORRECTION_REQUESTED",
+            correction_count=1,
+            last_packet_errors=["conclusion: expected str"],
+        )
+        correction = self.tool.next_action(session)
+        self.assertEqual(correction["kind"], "CORRECT_AND_VALIDATE_PACKET")
+        self.assertEqual(correction["packet_template"], dispatch["packet_template"])
+        self.assertEqual(correction["validation_errors"], ["conclusion: expected str"])
+
+    def test_SessionState_product_model_and_dynamic_investigation_plan_are_executable(self) -> None:
+        session = minimal_session()
+        session["snapshot_id"] = "snapshot-1"
+        session["focus_lock"]["snapshot_identity"] = "snapshot-1"
+        session["focus_lock"]["snapshot_stable"] = True
+        session["current_phase"] = "PRODUCT_MODEL"
+        session["task_registry"]["initial-reconnaissance"] = complete_task(
+            task_id="initial-reconnaissance",
+            status="ACCEPTED",
+            task_type="reconnaissance",
+            accepted_packet_id="packet-initial-reconnaissance",
+            accepted_packet_digest="a" * 64,
+        )
+        with tempfile.TemporaryDirectory(prefix="feature-map-planning-") as raw:
+            root = Path(raw)
+            (root / "packets").mkdir()
+            (root / "packets" / "initial-reconnaissance.json").write_text(
+                json.dumps({"packet_id": "packet-initial-reconnaissance", "referrals": []}),
+                encoding="utf-8",
+            )
+            product = self.tool.next_action(session, root)
+            self.assertEqual(product["kind"], "BUILD_PRODUCT_MODEL")
+            self.assertEqual(product["input_packet_path"], "packets/initial-reconnaissance.json")
+            self.assertEqual(
+                set(product["product_model_template"]),
+                {
+                    "schema_version", "protocol_version", "session_id", "snapshot_id",
+                    "product_boundary", "roles", "domains", "surface_candidates",
+                    "capability_candidates", "referrals", "unresolved_questions",
+                    "fanout_recommendation",
+                },
+            )
+            self.tool.record_event(session, product["artifact_event_template"])
+            self.assertEqual(self.tool.next_action(session, root), {"kind": "TRANSITION", "target": "INVESTIGATION_PLANNING"})
+            session["current_phase"] = "INVESTIGATION_PLANNING"
+            planning = self.tool.next_action(session, root)
+            self.assertEqual(planning["kind"], "PLAN_INVESTIGATIONS")
+            self.assertEqual(planning["product_model_path"], "product-model.json")
+            self.assertEqual(planning["output_path"], "investigation-plan.json")
+            self.assertEqual(planning["plan_template"]["tasks"], [])
+            self.assertEqual(planning["task_item_template"]["status"], "PLANNED")
+            (root / "product-model.json").write_text(
+                json.dumps(product["product_model_template"]), encoding="utf-8"
+            )
+            zero_plan = dict(planning["plan_template"])
+            zero_plan.update(
+                fanout_decision="RECONNAISSANCE_ONLY",
+                rationale="One small semantic product boundary; main Agent retains normalization.",
+            )
+            (root / "investigation-plan.json").write_text(json.dumps(zero_plan), encoding="utf-8")
+            self.assertEqual(self.tool.next_action(session, root), {"kind": "TRANSITION", "target": "DOMAIN_INVESTIGATION"})
+            session["current_phase"] = "DOMAIN_INVESTIGATION"
+            close = self.tool.next_action(session, root)
+            self.assertEqual(close["kind"], "CLOSE_INVESTIGATION_PLAN")
+            self.assertEqual(close["event_template"]["artifact"]["status"], "CLOSED")
+            self.tool.record_event(session, close["event_template"])
+            self.assertEqual(self.tool.next_action(session, root), {"kind": "TRANSITION", "target": "NORMALIZATION"})
+
+            packet = packet_graph_packet()
+            packet.update(
+                packet_id="packet-initial-reconnaissance",
+                task_id="initial-reconnaissance",
+                session_id=session["session_id"],
+                snapshot_id=session["snapshot_id"],
+                subagent_id=session["task_registry"]["initial-reconnaissance"]["assigned_subagent_id"],
+                artifact_revision=7,
+                permissions=[],
+                discovered_surface_ids=["surface-api"],
+                discovery_evidence_refs=["evidence-1"],
+                roles=[
+                    {
+                        "role_id": "role-operator",
+                        "capabilities": ["function-api"],
+                        "evidence_refs": ["evidence-1"],
+                    }
+                ],
+                candidate_functions=[
+                    {
+                        "function_id": "function-api",
+                        "name": "Use the API capability",
+                        "domain": "operations",
+                        "surface_ids": ["surface-api"],
+                        "roles": ["role-operator"],
+                        "state": "Reachable",
+                        "production_reachability": "REACHABLE",
+                        "evidence_refs": ["evidence-1"],
+                    }
+                ],
+            )
+            packet_digest = hashlib.sha256(
+                json.dumps(packet, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            session["task_registry"]["initial-reconnaissance"].update(
+                accepted_packet_id=packet["packet_id"],
+                accepted_packet_digest=packet_digest,
+                accepted_packet_artifact_revision=packet["artifact_revision"],
+            )
+            (root / "packets" / "initial-reconnaissance.json").write_text(
+                json.dumps(packet), encoding="utf-8"
+            )
+            session["current_phase"] = "NORMALIZATION"
+            normalization = self.tool.next_action(session, root)
+            self.assertEqual(normalization["kind"], "INITIALIZE_FEATURE_GRAPH_DRAFT", normalization)
+            self.assertEqual(normalization["output_path"], "feature-graph.json")
+            self.assertNotIn("graph_template", normalization)
+            self.assertEqual(set(normalization["graph_draft"]), set(self.tool.GRAPH_REQUIRED_FIELDS))
+            self.assertEqual(normalization["graph_draft"]["accepted_packets"], [packet])
+            self.assertEqual(
+                normalization["graph_draft"]["coverage"]["discovered_surface_ids"],
+                packet["discovered_surface_ids"],
+            )
+            source = normalization["graph_draft"]["coverage"]["discovery_source_refs"][0]
+            self.assertEqual(source["source_type"], "ACCEPTED_PACKET")
+            self.assertEqual(source["source_id"], packet["packet_id"])
+            self.assertEqual(source["digest"], packet_digest)
+            self.assertEqual(
+                {item["evidence_id"] for item in normalization["graph_draft"]["canonical_evidence"]},
+                {
+                    item["evidence_id"]
+                    for field in ("starting_evidence_refs", "new_evidence_refs")
+                    for item in packet[field]
+                },
+            )
+            self.assertEqual(normalization["draft_policy"], "MECHANICAL_STRUCTURE_NOT_PRODUCT_ADJUDICATION")
+            self.assertEqual(
+                set(normalization["item_templates"]),
+                {
+                    "role", "surface", "feature", "isolated_evidence",
+                    "canonical_evidence", "investigation_item", "human_review_request",
+                    "availability_condition", "interaction", "evidence_group",
+                    "material_conflict", "input", "dependency",
+                    "non_functional_characteristic",
+                },
+            )
+            (root / "feature-graph.json").write_text(
+                json.dumps(normalization["graph_draft"]), encoding="utf-8"
+            )
+            surface_action = self.tool.next_action(session, root)
+            self.assertEqual(surface_action["kind"], "NORMALIZE_FEATURE_SURFACE", surface_action)
+            self.assertEqual(surface_action["surface_id"], packet["discovered_surface_ids"][0])
+            self.assertEqual(
+                {item["function_id"] for item in surface_action["candidate_functions"]},
+                {
+                    item["function_id"]
+                    for item in packet["candidate_functions"]
+                    if packet["discovered_surface_ids"][0] in item["surface_ids"]
+                },
+            )
+            self.assertEqual(surface_action["graph_path"], "feature-graph.json")
+            self.assertIn("one authoritative surface", surface_action["completion_rule"])
+            graph = normalization["graph_draft"]
+            graph["surfaces"] = [
+                {
+                    "surface_id": surface_id,
+                    "surface_type": "test-surface",
+                    "name": surface_id,
+                    "terminal_classification": "ISOLATED_EVIDENCE",
+                    "terminal_refs": [f"isolated-{index}"],
+                }
+                for index, surface_id in enumerate(packet["discovered_surface_ids"], 1)
+            ]
+            (root / "feature-graph.json").write_text(json.dumps(graph), encoding="utf-8")
+            self.assertEqual(
+                self.tool.next_action(session, root),
+                {"kind": "TRANSITION", "target": "EVIDENCE_ADJUDICATION"},
+            )
+
+            session2 = minimal_session()
+            session2["snapshot_id"] = "snapshot-1"
+            session2["focus_lock"]["snapshot_identity"] = "snapshot-1"
+            session2["focus_lock"]["snapshot_stable"] = True
+            session2["current_phase"] = "DOMAIN_INVESTIGATION"
+            session2["task_registry"]["initial-reconnaissance"] = copy.deepcopy(
+                session["task_registry"]["initial-reconnaissance"]
+            )
+            planning2 = self.tool._investigation_plan_action(session2)
+            task = dict(planning2["task_item_template"])
+            task.update(task_id="domain-orders", business_domain="orders", creation_reason="Trace order outcomes.")
+            nonzero = dict(planning2["plan_template"])
+            nonzero.update(fanout_decision="DOMAIN_TASKS", rationale="Material domain split.", tasks=[task])
+            (root / "investigation-plan.json").write_text(json.dumps(nonzero), encoding="utf-8")
+            create = self.tool.next_action(session2, root)
+            self.assertEqual(create["kind"], "CREATE_PLANNED_INVESTIGATION_TASK", create)
+            self.assertEqual(create["event_template"]["task"]["task_id"], "domain-orders")
+
+    def test_SessionState_evidence_adjudication_validates_and_records_the_graph(self) -> None:
+        session = packet_graph_session(status="ACCEPTED")
+        session["current_phase"] = "EVIDENCE_ADJUDICATION"
+        with tempfile.TemporaryDirectory(prefix="feature-map-adjudication-") as raw:
+            root = Path(raw)
+            graph_path = root / "feature-graph.json"
+            graph_path.write_text("{}\n", encoding="utf-8")
+            correction = self.tool.next_action(session, root)
+            self.assertEqual(correction["kind"], "CORRECT_FEATURE_GRAPH")
+            self.assertEqual(correction["graph_path"], "feature-graph.json")
+            self.assertTrue(correction["validation_errors"])
+
+            graph = packet_graph_graph()
+            graph_path.write_text(json.dumps(graph), encoding="utf-8")
+            accept = self.tool.next_action(session, root)
+            self.assertEqual(accept["kind"], "RECORD_VALID_FEATURE_GRAPH")
+            self.assertEqual(accept["graph_digest"], self.tool._canonical_digest(graph))
+            artifact = accept["artifact_event_template"]["artifact"]
+            self.assertEqual(artifact["artifact_type"], "feature_graph")
+            self.assertEqual(artifact["status"], "VALID")
+            self.tool.record_event(session, accept["artifact_event_template"])
+            self.assertEqual(
+                self.tool.next_action(session, root),
+                {"kind": "TRANSITION", "target": "DEEP_RESEARCH"},
+            )
+
+    def test_SessionState_low_confidence_graph_plans_deep_research_before_audit(self) -> None:
+        session = packet_graph_session(status="ACCEPTED")
+        session["current_phase"] = "EVIDENCE_ADJUDICATION"
+        graph = packet_graph_graph()
+        feature = graph["current_features"][0]
+        feature["state"] = "Uncertain or conflicting"
+        feature["confidence"] = "Low"
+        feature["chain_coverage"][2]["rating"] = "UNKNOWN"
+        with tempfile.TemporaryDirectory(prefix="feature-map-deep-research-") as raw:
+            root = Path(raw)
+            graph_path = root / "feature-graph.json"
+            graph_path.write_text(json.dumps(graph), encoding="utf-8")
+            self.assertEqual(self.tool.validate_graph(graph, session), [])
+            accept = self.tool.next_action(session, root)
+            self.tool.record_event(session, accept["artifact_event_template"])
+            session["current_phase"] = "DEEP_RESEARCH"
+
+            planning = self.tool.next_action(session, root)
+            self.assertEqual(planning["kind"], "PLAN_DEEP_RESEARCH")
+            self.assertEqual(planning["output_path"], "deep-research-plan.json")
+            self.assertEqual(
+                planning["plan_template"]["requirements"][0]["category"],
+                "LOW_CONFIDENCE",
+            )
+            task = planning["plan_template"]["tasks"][0]
+            self.assertEqual(task["task_type"], "low-confidence")
+            self.assertEqual(
+                task["assigned_investigation_item_ids"],
+                ["research-item-research-low-confidence-feature-1"],
+            )
+            self.assertIn("feature-1", task["creation_reason"])
+            (root / "deep-research-plan.json").write_text(
+                json.dumps(planning["plan_template"]), encoding="utf-8"
+            )
+            create = self.tool.next_action(session, root)
+            self.assertEqual(create["kind"], "CREATE_DEEP_RESEARCH_TASK")
+            self.assertEqual(create["event_template"]["task"]["task_id"], task["task_id"])
+
+    def test_SessionState_conflict_and_high_impact_require_independent_research(self) -> None:
+        conflict_graph = packet_graph_graph()
+        conflict_feature = conflict_graph["current_features"][0]
+        conflict_feature["material_conflicts"] = [
+            {
+                "conflict_id": "role-access-conflict",
+                "comparable_claim": "feature-1.role-access",
+                "material": True,
+                "evidence_refs": ["evidence-1"],
+            }
+        ]
+        conflict_feature["high_impact_assessment"] = {
+            "is_high_impact": True,
+            "risk_categories": ["authorization-and-tenant-isolation"],
+            "second_investigation_required": False,
+            "rationale": "The material conflict already requires two blinded investigations.",
+        }
+        conflict_requirements = self.tool._deep_research_requirements(conflict_graph)
+        conflict = next(item for item in conflict_requirements if item["category"] == "MATERIAL_CONFLICT")
+        self.assertEqual(conflict["required_investigation_count"], 2)
+        self.assertEqual(len(conflict["task_ids"]), 2)
+        self.assertFalse(any(item["category"] == "HIGH_IMPACT" for item in conflict_requirements))
+
+        high_graph = packet_graph_graph()
+        high_feature = high_graph["current_features"][0]
+        high_feature["material_conflicts"] = []
+        high_feature["high_impact_assessment"] = {
+            "is_high_impact": True,
+            "risk_categories": ["money-or-billing", "irreversible-data-operations"],
+            "second_investigation_required": True,
+            "rationale": "An incorrect conclusion would affect money and irreversible state.",
+        }
+        high_requirements = self.tool._deep_research_requirements(high_graph)
+        high = next(item for item in high_requirements if item["category"] == "HIGH_IMPACT")
+        self.assertEqual(high["required_investigation_count"], 2)
+        self.assertEqual(len(high["task_ids"]), 2)
+        self.assertEqual(
+            high["risk_categories"],
+            ["money-or-billing", "irreversible-data-operations"],
+        )
+
+    def test_SessionState_deep_research_dispatches_independent_tasks_as_one_wave(self) -> None:
+        session = packet_graph_session(status="ACCEPTED")
+        session["current_phase"] = "EVIDENCE_ADJUDICATION"
+        graph = packet_graph_graph()
+        feature = graph["current_features"][0]
+        feature["material_conflicts"] = []
+        feature["high_impact_assessment"] = {
+            "is_high_impact": True,
+            "risk_categories": ["money-or-billing"],
+            "second_investigation_required": True,
+            "rationale": "Independent verification is required for a money-impacting path.",
+        }
+        with tempfile.TemporaryDirectory(prefix="feature-map-deep-wave-") as raw:
+            root = Path(raw)
+            (root / "feature-graph.json").write_text(json.dumps(graph), encoding="utf-8")
+            accept = self.tool.next_action(session, root)
+            self.tool.record_event(session, accept["artifact_event_template"])
+            session["current_phase"] = "DEEP_RESEARCH"
+            planning = self.tool.next_action(session, root)
+            self.assertEqual(len(planning["plan_template"]["tasks"]), 2)
+            (root / "deep-research-plan.json").write_text(
+                json.dumps(planning["plan_template"]), encoding="utf-8"
+            )
+            for _ in range(12):
+                action = self.tool.next_action(session, root)
+                if action["kind"] == "DISPATCH_SUBAGENT_WAVE_AND_SUBMIT":
+                    break
+                self.assertIn(
+                    action["kind"],
+                    {"CREATE_DEEP_RESEARCH_TASK", "TRANSITION_TASK"},
+                    action,
+                )
+                self.tool.record_event(session, action["event_template"])
+            else:
+                self.fail("deep research never reached a bounded dispatch wave")
+            self.assertEqual(len(action["wave"]), 2)
+            self.assertEqual(
+                {item["task"]["task_id"] for item in action["wave"]},
+                {task["task_id"] for task in planning["plan_template"]["tasks"]},
+            )
+            self.assertTrue(all(item["task"]["status"] == "RUNNING" for item in action["wave"]))
+            self.assertTrue(all(item["submission_event_template"]["to"] == "SUBMITTED" for item in action["wave"]))
+            first, second = action["wave"]
+            self.assertEqual(first["task"]["blinded_from_task_ids"], [second["task_id"]])
+            self.assertEqual(second["task"]["blinded_from_task_ids"], [first["task_id"]])
+
+    def test_SessionState_blocked_deep_research_becomes_nonblocking_review_and_continues(self) -> None:
+        session = packet_graph_session(status="ACCEPTED")
+        session["current_phase"] = "DEEP_RESEARCH"
+        graph = packet_graph_graph()
+        feature = graph["current_features"][0]
+        feature["state"] = "Uncertain or conflicting"
+        feature["confidence"] = "Low"
+        feature["chain_coverage"][2]["rating"] = "UNKNOWN"
+        with tempfile.TemporaryDirectory(prefix="feature-map-blocked-research-") as raw:
+            root = Path(raw)
+            (root / "feature-graph.json").write_text(json.dumps(graph), encoding="utf-8")
+            artifact = self.tool._new_artifact_record(
+                session,
+                artifact_id="feature-graph-valid",
+                artifact_type="feature_graph",
+                status="VALID",
+                artifact_revision=session["artifact_revision"] + 1,
+                details={"graph_path": "feature-graph.json", "graph_digest": self.tool._canonical_digest(graph)},
+            )
+            self.tool.record_event(session, {"kind": "artifact-recorded", "artifact": artifact})
+            planning = self.tool.next_action(session, root)
+            (root / "deep-research-plan.json").write_text(
+                json.dumps(planning["plan_template"]), encoding="utf-8"
+            )
+            planned = planning["plan_template"]["tasks"][0]
+            blocked = copy.deepcopy(planned)
+            blocked.update(status="BLOCKED", blocked_reason="SECOND_INVALID_PACKET")
+            session["task_registry"][blocked["task_id"]] = blocked
+
+            merge = self.tool.next_action(session, root)
+            self.assertEqual(merge["kind"], "MERGE_DEEP_RESEARCH", merge)
+            self.assertEqual(merge["accepted_packet_paths"], [])
+            item = merge["investigation_item_templates"][0]
+            self.assertEqual(item["terminal_classification"], "BLOCKED")
+            self.assertEqual(item["owner_task_id"], blocked["task_id"])
+            self.assertEqual(item["blocked"]["reason_category"], "UNREADABLE_OR_CORRUPT_CONTENT")
+            review = merge["human_review_request_templates"][0]
+            self.assertFalse(review["blocking"])
+            self.assertEqual(review["affected_claim_ids"], ["feature-1"])
+            self.assertIn("does not block", merge["completion_rule"])
+
+            graph["investigation_items"].append(item)
+            graph["human_review_requests"].append(review)
+            graph["current_features"][0]["coverage_refs"].append(item["item_id"])
+            graph["coverage"]["blocked_counts"] = {"UNREADABLE_OR_CORRUPT_CONTENT": 1}
+            (root / "feature-graph.json").write_text(json.dumps(graph), encoding="utf-8")
+            complete = self.tool.next_action(session, root)
+            self.assertEqual(complete["kind"], "RECORD_DEEP_RESEARCH_COMPLETE", complete)
+            self.tool.record_event(session, complete["artifact_event_template"])
+            self.assertEqual(self.tool.allowed_transition(session, "OMISSION_AUDIT"), [])
+
+    def test_SessionState_reopened_product_model_uses_a_fresh_artifact_identity(self) -> None:
+        session = minimal_session()
+        session["snapshot_id"] = "snapshot-1"
+        session["focus_lock"]["snapshot_identity"] = "snapshot-1"
+        session["focus_lock"]["snapshot_stable"] = True
+        session["current_phase"] = "PRODUCT_MODEL"
+        session["task_registry"]["initial-reconnaissance"] = complete_task(
+            task_id="initial-reconnaissance",
+            status="ACCEPTED",
+            task_type="reconnaissance",
+            accepted_packet_id="packet-initial-reconnaissance",
+            accepted_packet_digest="a" * 64,
+        )
+
+        first = self.tool.next_action(session)
+        self.assertEqual(first["kind"], "BUILD_PRODUCT_MODEL")
+        self.tool.record_event(session, first["artifact_event_template"])
+        session["artifact_registry"]["product-model"]["status"] = "INVALIDATED"
+
+        reopened = self.tool.next_action(session)
+        reopened_id = reopened["artifact_event_template"]["artifact"]["artifact_id"]
+        self.assertNotEqual(reopened_id, "product-model")
+        self.assertNotIn(reopened_id, session["artifact_registry"])
+        self.tool.record_event(session, reopened["artifact_event_template"])
+        self.assertIn(reopened_id, session["artifact_registry"])
+
+    def test_SessionState_omission_audit_runs_blind_then_comparative_and_records_clear(self) -> None:
+        session = packet_graph_session(status="ACCEPTED")
+        session["current_phase"] = "OMISSION_AUDIT"
+        graph = packet_graph_graph()
+        with tempfile.TemporaryDirectory(prefix="feature-map-omission-audit-") as raw:
+            root = Path(raw)
+            (root / "feature-graph.json").write_text(json.dumps(graph), encoding="utf-8")
+            blind = self.tool.next_action(session, root)
+            self.assertEqual(blind["kind"], "DISPATCH_BLIND_OMISSION_AUDIT")
+            self.assertNotIn("graph_path", blind)
+            self.assertEqual(blind["output_path"], "omission-audit-blind.json")
+            self.assertEqual(blind["dispatch_contract"]["sequence"][0], "spawn_agent")
+            self.assertIn("receiver id", blind["dispatch_contract"]["sequence"][1])
+            self.assertNotIn("feature-graph.json", json.dumps(blind["subagent_task"]))
+            blind_record = dict(blind["blind_template"])
+            blind_record.update(
+                candidate_inventory=[],
+                evidence_refs=[],
+                conclusion="Blind discovery found no additional product candidates.",
+            )
+            (root / blind["output_path"]).write_text(json.dumps(blind_record), encoding="utf-8")
+
+            comparative = self.tool.next_action(session, root)
+            self.assertEqual(comparative["kind"], "DISPATCH_COMPARATIVE_OMISSION_AUDIT")
+            self.assertEqual(comparative["graph_path"], "feature-graph.json")
+            self.assertEqual(comparative["blind_path"], "omission-audit-blind.json")
+            self.assertEqual(comparative["dispatch_contract"]["sequence"][0], "send_message")
+            self.assertEqual(
+                comparative["subagent_task"]["auditor_subagent_id"],
+                blind["auditor_subagent_id"],
+            )
+            comparison = dict(comparative["comparison_template"])
+            comparison.update(outcome="CLEAR", findings=[], coverage_checks={"all": "CLEAR"})
+            (root / comparative["output_path"]).write_text(json.dumps(comparison), encoding="utf-8")
+
+            record = self.tool.next_action(session, root)
+            self.assertEqual(record["kind"], "RECORD_CLEAR_OMISSION_AUDIT")
+            self.assertEqual(record["artifact_event_template"]["artifact"]["outcome"], "CLEAR")
+            self.tool.record_event(session, record["artifact_event_template"])
+            self.assertEqual(
+                self.tool.next_action(session, root),
+                {"kind": "TRANSITION", "target": "FINAL_VALIDATION"},
+            )
+
+            session2 = packet_graph_session(status="ACCEPTED")
+            session2["current_phase"] = "OMISSION_AUDIT"
+            comparison["outcome"] = "GAPS_FOUND"
+            comparison["findings"] = [
+                {"finding_id": "gap-1", "affected_phase": "DEEP_RESEARCH", "summary": "A missed role branch."}
+            ]
+            (root / comparative["output_path"]).write_text(json.dumps(comparison), encoding="utf-8")
+            reopen = self.tool.next_action(session2, root)
+            self.assertEqual(reopen["kind"], "INVALIDATE_OMISSION_GAPS")
+            self.assertEqual(
+                reopen["cause_template"]["affected_phases"],
+                ["INITIAL_RECONNAISSANCE", "DEEP_RESEARCH"],
+            )
+            remediation = reopen["cause_template"]["remediation"]
+            self.assertEqual(remediation["finding_ids"], ["gap-1"])
+            self.assertEqual(remediation["findings"], comparison["findings"])
+            session2["artifact_registry"]["late-graph"] = self.tool._new_artifact_record(
+                session2,
+                artifact_id="late-graph",
+                artifact_type="feature_graph",
+                status="VALID",
+                artifact_revision=session2["artifact_revision"],
+                details={"graph_digest": "a" * 64},
+            )
+            session2["artifact_registry"]["late-graph"]["producing_phase"] = "DEEP_RESEARCH"
+            self.tool.invalidate_dependents(session2, reopen["cause_template"])
+            self.assertEqual(session2["current_phase"], "INITIAL_RECONNAISSANCE")
+            self.assertEqual(session2["artifact_registry"]["late-graph"]["status"], "INVALIDATED")
+            self.assertEqual(session2["artifact_registry"]["inventory-1"]["status"], "VALID")
+
+    def test_SessionState_omission_gaps_create_a_bounded_remediation_task(self) -> None:
+        session = minimal_session()
+        session["snapshot_id"] = "snapshot-1"
+        session["focus_lock"]["snapshot_identity"] = "snapshot-1"
+        session["focus_lock"]["snapshot_stable"] = True
+        session["current_phase"] = "INITIAL_RECONNAISSANCE"
+        session["invalidations"] = [
+            {
+                "invalidation_id": "invalidation-gap-1",
+                "cause": {
+                    "kind": "omission-audit-gaps",
+                    "decision_ids": [],
+                    "task_ids": [],
+                    "affected_phases": ["INITIAL_RECONNAISSANCE"],
+                    "snapshot_id": "snapshot-1",
+                    "remediation": {
+                        "remediation_id": "remediation-a1b2c3d4",
+                        "comparison_digest": "a" * 64,
+                        "blind_digest": "b" * 64,
+                        "finding_ids": ["gap-role", "gap-route"],
+                        "candidate_ids": ["role-approver", "api-export-v1"],
+                        "evidence_paths": ["src/routes/api.ts", "config/roles.json"],
+                        "findings": [
+                            {
+                                "finding_id": "gap-role",
+                                "affected_phase": "INITIAL_RECONNAISSANCE",
+                                "summary": "A role-specific branch was omitted.",
+                            },
+                            {
+                                "finding_id": "gap-route",
+                                "affected_phase": "INITIAL_RECONNAISSANCE",
+                                "summary": "A registered route was omitted.",
+                            },
+                        ],
+                    },
+                },
+                "artifact_ids": ["initial-reconnaissance"],
+                "task_ids": [],
+                "recorded_at": "2026-08-12T00:00:00Z",
+            }
+        ]
+
+        action = self.tool.next_action(session)
+        self.assertEqual(action["kind"], "CREATE_OMISSION_REMEDIATION_TASK", action)
+        task = action["event_template"]["task"]
+        self.assertEqual(task["task_type"], "omission-remediation")
+        self.assertEqual(task["assigned_investigation_item_ids"], ["gap-role", "gap-route"])
+        self.assertEqual(task["primary_scope"], ["config/roles.json", "src/routes/api.ts"])
+        self.assertEqual(task["remediation_candidate_ids"], ["api-export-v1", "role-approver"])
+        self.assertIn("A role-specific branch was omitted", task["investigation_question"])
+        self.assertIn("do not repeat the whole-project reconnaissance", task["creation_reason"])
+
+    def test_SessionState_normalization_requires_semantic_merge_for_a_new_accepted_packet(self) -> None:
+        session = packet_graph_session(status="ACCEPTED")
+        session["current_phase"] = "NORMALIZATION"
+        base_packet = packet_graph_packet()
+        base_digest = self.tool._canonical_digest(base_packet)
+        session["task_registry"]["task-1"].update(
+            task_type="reconnaissance",
+            accepted_packet_id=base_packet["packet_id"],
+            accepted_packet_digest=base_digest,
+            accepted_packet_artifact_revision=base_packet["artifact_revision"],
+        )
+        remediation_task = complete_task(
+            task_id="omission-remediation-a1b2c3d4",
+            status="ACCEPTED",
+            task_type="omission-remediation",
+            assigned_subagent_id="subagent-omission-remediation-a1b2c3d4",
+            creation_reason="Resolve only the omission-audit findings.",
+            independence_group="omission-remediation-a1b2c3d4",
+            blinded_from_task_ids=[],
+            assigned_investigation_item_ids=["gap-route"],
+            processed_investigation_item_ids=["gap-route"],
+            assigned_product_surfaces=[],
+            primary_scope=["src/routes/api.ts"],
+            authorized_lookup_scope=[],
+            prohibited_scope=[".agents/skills/feature-map"],
+        )
+        remediation_packet = packet_graph_packet()
+        remediation_packet.update(
+            packet_id="packet-omission-remediation-a1b2c3d4",
+            task_id="omission-remediation-a1b2c3d4",
+            task_summary=remediation_task["creation_reason"],
+            subagent_id=remediation_task["assigned_subagent_id"],
+            processed_investigation_items=["gap-route"],
+            permissions=[],
+            commands_observed=[],
+            independence_group=remediation_task["independence_group"],
+            blinded_from_task_ids=[],
+            primary_scope=["src/routes/api.ts"],
+            authorized_lookup_scope=[],
+            prohibited_scope=[".agents/skills/feature-map"],
+            discovered_surface_ids=["surface-api-v1"],
+            discovery_evidence_refs=["evidence-remediation"],
+            starting_evidence_refs=[],
+            new_evidence_refs=[
+                {
+                    **minimal_evidence_reference(),
+                    "evidence_id": "evidence-remediation",
+                    "path": "src/routes/api.ts",
+                }
+            ],
+        )
+        remediation_digest = self.tool._canonical_digest(remediation_packet)
+        remediation_task.update(
+            accepted_packet_id=remediation_packet["packet_id"],
+            accepted_packet_digest=remediation_digest,
+            accepted_packet_artifact_revision=remediation_packet["artifact_revision"],
+        )
+        session["task_registry"][remediation_task["task_id"]] = remediation_task
+        with tempfile.TemporaryDirectory(prefix="feature-map-remediation-delta-") as raw:
+            root = Path(raw)
+            (root / "packets").mkdir()
+            (root / "packets" / "task-1.json").write_text(json.dumps(base_packet), encoding="utf-8")
+            (root / "packets" / f"{remediation_task['task_id']}.json").write_text(
+                json.dumps(remediation_packet), encoding="utf-8"
+            )
+            (root / "feature-graph.json").write_text(
+                json.dumps(packet_graph_graph()), encoding="utf-8"
+            )
+
+            planning = self.tool._investigation_plan_action(session)
+            self.assertEqual(
+                [item["task_id"] for item in planning["plan_template"]["source_packets"]],
+                ["omission-remediation-a1b2c3d4", "task-1"],
+            )
+            stale_plan = copy.deepcopy(planning["plan_template"])
+            stale_plan.update(
+                source_packets=stale_plan["source_packets"][1:],
+                fanout_decision="RECONNAISSANCE_ONLY",
+                rationale="Stale plan intentionally omits the remediation packet.",
+            )
+            (root / "investigation-plan.json").write_text(json.dumps(stale_plan), encoding="utf-8")
+            loaded, plan_errors = self.tool._load_investigation_plan(session, root)
+            self.assertIsNone(loaded)
+            self.assertIn("source packet set is stale", " ".join(plan_errors))
+
+            action = self.tool.next_action(session, root)
+            self.assertEqual(action["kind"], "NORMALIZE_ACCEPTED_PACKET_DELTA", action)
+            self.assertEqual(action["packet_path"], "packets/omission-remediation-a1b2c3d4.json")
+            self.assertEqual(action["packet"]["packet_id"], remediation_packet["packet_id"])
+            self.assertTrue(action["normalization_rules"]["main_agent_owns_semantics"])
+            self.assertIn("existing surfaces", action["completion_rule"])
+
+    def test_SessionState_snapshot_and_inventory_actions_are_executable_and_persistent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="feature-map-final-workflow-") as raw:
+            root = Path(raw)
+            project = root / "project"
+            project.mkdir()
+            (project / "app.py").write_text("def feature():\n    return True\n", encoding="utf-8")
+            output = root / "feature-map.md"
+            session_root = root / "session"
+            request = {
+                "source_kind": "local",
+                "project_source": str(project),
+                "analysis_root": str(project),
+                "evidence_base": str(project),
+                "session_root": str(session_root),
+                "output_path": str(output),
+                "output_language": "English",
+                "requested_ref": None,
+            }
+            session = self.tool.init_session(request, session_root)
+            session["current_phase"] = "SNAPSHOT"
+            self.tool.append_checkpoint(session_root, session)
+            self.tool.save_session(session_root, session)
+
+            capture = self.tool.next_action(session, session_root)
+            self.assertEqual(capture["kind"], "CAPTURE_INITIAL_SNAPSHOT")
+            self.assertEqual(capture["snapshot_path"], "snapshot.json")
+            snapshot = self.tool.create_snapshot(capture["request_template"])
+            session = self.tool.resume_session(session_root, snapshot)
+            self.assertEqual(self.tool.load_json(session_root / "snapshot.json"), snapshot)
+
+            record = self.tool.next_action(session, session_root)
+            self.assertEqual(record["kind"], "RECORD_INITIAL_SNAPSHOT")
+            self.tool.record_event(session, record["artifact_event_template"])
+            self.assertEqual(
+                self.tool.next_action(session, session_root),
+                {"kind": "TRANSITION", "target": "GOVERNANCE"},
+            )
+
+            session["current_phase"] = "INVENTORY"
+            build = self.tool.next_action(session, session_root)
+            self.assertEqual(build["kind"], "BUILD_INVENTORY")
+            inventory = self.tool.build_inventory(project, snapshot)
+            self.tool.atomic_write_json(session_root / build["output_path"], inventory)
+            inventory_record = self.tool.next_action(session, session_root)
+            self.assertEqual(inventory_record["kind"], "RECORD_INVENTORY")
+            self.tool.record_event(session, inventory_record["artifact_event_template"])
+            self.assertEqual(
+                self.tool.next_action(session, session_root),
+                {"kind": "TRANSITION", "target": "INITIAL_RECONNAISSANCE"},
+            )
+
+    def test_SessionState_resume_does_not_promote_a_noncanonical_source_fingerprint(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="feature-map-fingerprint-") as raw:
+            root = Path(raw)
+            session_root = root / "session"
+            session = self.tool.init_session(bootstrap_request(root), session_root)
+            session["pending_question"] = None
+            session["focus_lock"]["input_resolution"] = {
+                "output_path": True,
+                "requested_ref": True,
+                "output_language": True,
+            }
+            self.tool.append_checkpoint(session_root, session)
+            self.tool.save_session(session_root, session)
+            resumed = self.tool.resume_session(
+                session_root,
+                {"schema_version": 1, "snapshot_id": "evaluator-source-fingerprint", "files": []},
+            )
+            self.assertEqual(resumed["snapshot_id"], "evaluator-source-fingerprint")
+            self.assertFalse((session_root / "snapshot.json").exists())
+
+    def test_SessionState_final_validation_and_render_actions_are_executable(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="feature-map-render-workflow-") as raw:
+            root = Path(raw)
+            renderer = RenderLintCleanupContract()
+            renderer.setUp()
+            snapshot = renderer.snapshot(root)
+            session_root = Path(str(snapshot["session_root"]))
+            session = packet_graph_session(status="ACCEPTED")
+            session["current_phase"] = "FINAL_VALIDATION"
+            session["focus_lock"].update(
+                {
+                    "analysis_root": snapshot["analysis_root"],
+                    "session_root": snapshot["session_root"],
+                    "output_path": snapshot["output_path"],
+                    "snapshot_stable": True,
+                }
+            )
+            graph = packet_graph_graph()
+            graph["metadata"]["artifact_revision"] = session["artifact_revision"] + 1
+            self.tool.atomic_write_json(session_root / "snapshot.json", snapshot)
+            self.tool.atomic_write_json(session_root / "feature-graph.json", graph)
+
+            validate = self.tool.next_action(session, session_root)
+            self.assertEqual(validate["kind"], "RECORD_FINAL_VALID_FEATURE_GRAPH")
+            self.tool.record_event(session, validate["artifact_event_template"])
+            self.assertEqual(
+                self.tool.next_action(session, session_root),
+                {"kind": "TRANSITION", "target": "RENDER"},
+            )
+
+            session["current_phase"] = "RENDER"
+            render = self.tool.next_action(session, session_root)
+            self.assertEqual(render["kind"], "RENDER_DRAFT")
+            draft = session_root / render["draft_path"]
+            self.tool.atomic_write_text(draft, self.tool.render_markdown(snapshot, graph))
+            lint = self.tool.next_action(session, session_root)
+            self.assertEqual(lint["kind"], "LINT_DRAFT")
+
+            linted = self.tool._new_artifact_record(
+                session,
+                artifact_id="linted-output",
+                artifact_type="linted_output",
+                status="LINTED",
+                artifact_revision=session["artifact_revision"] + 1,
+                details={
+                    "graph_artifact_revision": graph["metadata"]["artifact_revision"],
+                    "markdown_path": str(draft.resolve()),
+                    "markdown_digest": self.tool._markdown_bytes_digest(draft.read_bytes()),
+                    "output_path": snapshot["output_path"],
+                },
+            )
+            self.tool.record_event(
+                session, {"kind": "artifact-recorded", "artifact": linted}
+            )
+            publish = self.tool.next_action(session, session_root)
+            self.assertEqual(publish["kind"], "PUBLISH_MARKDOWN")
+            session["artifact_registry"]["linted-output"]["status"] = "PUBLISHED_ATOMIC"
+            self.assertEqual(
+                self.tool.next_action(session, session_root),
+                {"kind": "TRANSITION", "target": "COMPLETE"},
+            )
 
     def test_SessionState_exact_event_allowlist_and_unknown_event_rejected(self) -> None:
         self.assertEqual(set(self.tool.EVENT_KINDS), self.EVENT_KINDS)
@@ -3703,6 +4643,9 @@ class AddressSnapshotInventoryContract(unittest.TestCase):
             second.write_text("b = 2\n", encoding="utf-8")
             old_map = root / "feature-map-20260810-1200.md"
             old_map.write_text("ignore me\n", encoding="utf-8")
+            agent_skill = root / ".agents" / "skills" / "feature-map" / "SKILL.md"
+            agent_skill.parent.mkdir(parents=True)
+            agent_skill.write_text("coordinator configuration\n", encoding="utf-8")
             exact_ns = 1_786_352_400_123_456_700
             os.utime(first, ns=(exact_ns, exact_ns))
             os.utime(second, ns=(exact_ns, exact_ns))
@@ -4394,6 +5337,235 @@ class ReparseGuardRound4Contract(unittest.TestCase):
                 self.assertEqual(actual["unsupported_files"], ["assets/data.bin"])
 
 
+class GraphMechanicalRepairContract(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tool = load_tool()
+
+    @staticmethod
+    def mechanically_corrupt(
+        graph: dict[str, object], session: dict[str, object]
+    ) -> None:
+        graph["canonical_evidence"][0]["claim_ids"] = ["made-up-claim"]
+        graph["current_features"][0]["coverage_refs"] = ["packet-1"]
+        graph["coverage"]["primary_container_counts"] = {
+            "current": 0,
+            "non_current": 0,
+            "isolated": 0,
+            "total": 0,
+        }
+        graph["coverage"]["feature_count"] = 0
+        graph["coverage"]["evidence_count"] = 0
+        graph["coverage"]["surface_counts"] = {}
+        session["task_registry"]["task-1"]["assigned_investigation_item_ids"] = []
+
+    def test_GraphMechanicalRepair_repairs_only_uniquely_derived_fields(self) -> None:
+        graph = packet_graph_graph()
+        session = packet_graph_session(status="ACCEPTED")
+        self.mechanically_corrupt(graph, session)
+        semantic_feature = copy.deepcopy(graph["current_features"][0])
+        semantic_feature.pop("coverage_refs")
+        semantic_evidence = copy.deepcopy(graph["canonical_evidence"][0])
+        semantic_evidence.pop("claim_ids")
+        semantic_surface = copy.deepcopy(graph["surfaces"])
+        semantic_items = copy.deepcopy(graph["investigation_items"])
+        semantic_packets = copy.deepcopy(graph["accepted_packets"])
+
+        changes = self.tool.repair_graph_mechanics(graph, session)
+
+        self.assertTrue(changes)
+        repaired_feature = copy.deepcopy(graph["current_features"][0])
+        repaired_feature.pop("coverage_refs")
+        repaired_evidence = copy.deepcopy(graph["canonical_evidence"][0])
+        repaired_evidence.pop("claim_ids")
+        self.assertEqual(repaired_feature, semantic_feature)
+        self.assertEqual(repaired_evidence, semantic_evidence)
+        self.assertEqual(graph["surfaces"], semantic_surface)
+        self.assertEqual(graph["investigation_items"], semantic_items)
+        self.assertEqual(graph["accepted_packets"], semantic_packets)
+        self.assertEqual(
+            session["task_registry"]["task-1"]["assigned_investigation_item_ids"],
+            ["item-1"],
+        )
+        self.assertEqual(graph["current_features"][0]["coverage_refs"], ["item-1"])
+        self.assertEqual(self.tool.validate_graph(graph, session), [])
+
+    def test_GraphMechanicalRepair_is_a_separate_action_before_semantic_correction(self) -> None:
+        graph = packet_graph_graph()
+        session = packet_graph_session(status="ACCEPTED")
+        session["current_phase"] = "EVIDENCE_ADJUDICATION"
+        self.mechanically_corrupt(graph, session)
+        graph["current_features"][0]["state"] = "invented-state"
+        with tempfile.TemporaryDirectory(prefix="feature-map-mechanical-") as raw:
+            root = Path(raw)
+            graph_path = root / "feature-graph.json"
+            graph_path.write_text(json.dumps(graph), encoding="utf-8")
+            action = self.tool.next_action(session, root)
+            self.assertEqual(action["kind"], "REPAIR_GRAPH_MECHANICS")
+            self.assertIn("--repair-mechanics", action["command"])
+
+            self.tool.save_session(root, session)
+            result = self.tool.main(
+                [
+                    "validate-graph",
+                    "--session-root",
+                    str(root),
+                    "--graph",
+                    str(graph_path),
+                    "--repair-mechanics",
+                ]
+            )
+            self.assertEqual(result, 0)
+            repaired_session = self.tool.load_session(root)
+            repaired_graph = self.tool.load_json(graph_path)
+            self.assertNotEqual(self.tool.validate_graph(repaired_graph, repaired_session), [])
+            correction = self.tool.next_action(repaired_session, root)
+            self.assertEqual(correction["kind"], "CORRECT_FEATURE_GRAPH")
+            self.assertIn("EVERY", correction["completion_rule"])
+            self.assertIn("direct file-edit", correction["write_rule"])
+            self.assertIn("shell-generated", correction["write_rule"])
+            self.assertTrue(
+                any("state" in error for error in correction["validation_errors"]),
+                correction,
+            )
+
+    def test_GraphMechanicalRepair_action_exposes_exact_nested_shapes_and_enums(self) -> None:
+        session = packet_graph_session(status="ACCEPTED")
+        session["current_phase"] = "NORMALIZATION"
+        with tempfile.TemporaryDirectory(prefix="feature-map-templates-") as raw:
+            root = Path(raw)
+            (root / "packets").mkdir()
+            packet = packet_graph_packet()
+            packet["permissions"] = []
+            packet["task_id"] = "task-1"
+            packet["subagent_id"] = session["task_registry"]["task-1"]["assigned_subagent_id"]
+            packet["artifact_revision"] = 1
+            digest = self.tool._canonical_digest(packet)
+            session["task_registry"]["task-1"].update(
+                accepted_packet_id=packet["packet_id"],
+                accepted_packet_digest=digest,
+                accepted_packet_artifact_revision=packet["artifact_revision"],
+            )
+            (root / "packets" / "task-1.json").write_text(
+                json.dumps(packet), encoding="utf-8"
+            )
+            action = self.tool.next_action(session, root)
+            self.assertIn("direct file-edit", action["write_rule"])
+            self.assertIn("shell-generated", action["write_rule"])
+            templates = action["item_templates"]
+            self.assertTrue(
+                {
+                    "availability_condition",
+                    "interaction",
+                    "evidence_group",
+                    "material_conflict",
+                    "input",
+                    "dependency",
+                    "non_functional_characteristic",
+                }.issubset(templates)
+            )
+            self.assertEqual(
+                set(templates["availability_condition"]),
+                {"dimension", "condition", "supported", "evidence_refs"},
+            )
+            self.assertEqual(
+                set(templates["material_conflict"]),
+                {"conflict_id", "comparable_claim", "material", "evidence_refs"},
+            )
+            self.assertIn("feature_state", action["enum_contract"])
+            self.assertIn("production_reachability", action["enum_contract"])
+            self.assertIn("isolated_outcome", action["enum_contract"])
+
+    def test_GraphMechanicalRepair_packet_requires_granular_surface_and_role_bindings(self) -> None:
+        session = packet_graph_session(status="SUBMITTED")
+        packet = packet_graph_packet()
+        packet["commands_observed"] = []
+        packet["discovered_surface_ids"] = ["surface-api"]
+        packet["discovery_evidence_refs"] = ["evidence-1"]
+        packet["roles"] = [
+            {
+                "role_id": "role-operator",
+                "capabilities": ["feature-a", "feature-b"],
+                "evidence_refs": ["evidence-1"],
+            }
+        ]
+        packet["candidate_functions"] = [
+            {
+                "function_id": function_id,
+                "name": name,
+                "domain": "reporting",
+                "surface_ids": ["surface-api"],
+                "roles": ["role-operator"],
+                "state": "Reachable",
+                "production_reachability": "REACHABLE",
+                "evidence_refs": ["evidence-1"],
+            }
+            for function_id, name in (
+                ("feature-a", "First API capability"),
+                ("feature-b", "Second API capability"),
+            )
+        ]
+        shared_errors = self.tool.validate_packet(packet, session)
+        self.assertTrue(any("granular" in error for error in shared_errors), shared_errors)
+
+        packet["discovered_surface_ids"] = ["surface-api-a", "surface-api-b"]
+        packet["candidate_functions"][0]["surface_ids"] = ["surface-api-a"]
+        packet["candidate_functions"][1]["surface_ids"] = ["surface-api-b"]
+        self.assertEqual(self.tool.validate_packet(packet, session), [])
+
+    def test_GraphMechanicalRepair_reachable_packet_candidates_cannot_be_erased_into_isolated_evidence(self) -> None:
+        templates = self.tool._reconnaissance_packet_item_templates(
+            packet_graph_session(), packet_graph_session()["task_registry"]["task-1"]
+        )
+        self.assertEqual(
+            templates["candidate_function"]["production_reachability"],
+            "UNKNOWN",
+        )
+        packet = packet_graph_packet()
+        packet["commands_observed"] = []
+        packet["discovered_surface_ids"] = ["surface-web"]
+        packet["discovery_evidence_refs"] = ["evidence-1"]
+        packet["roles"] = [
+            {
+                "role_id": "role-operator",
+                "capabilities": ["candidate-report"],
+                "evidence_refs": ["evidence-1"],
+            }
+        ]
+        packet["candidate_functions"] = [
+            {
+                "function_id": "candidate-report",
+                "name": "View a report",
+                "domain": "reporting",
+                "surface_ids": ["surface-web"],
+                "roles": ["role-operator"],
+                "state": "Current product capability",
+                "production_reachability": "REACHABLE",
+                "evidence_refs": ["evidence-1"],
+            }
+        ]
+        session = packet_graph_session(status="ACCEPTED")
+        session["task_registry"]["task-1"]["assigned_investigation_item_ids"].append(
+            "item-isolated"
+        )
+        task = session["task_registry"]["task-1"]
+        task["accepted_packet_id"] = packet["packet_id"]
+        task["accepted_packet_digest"] = self.tool._canonical_digest(packet)
+        task["accepted_packet_artifact_revision"] = packet["artifact_revision"]
+        graph = PacketGraphHardeningRound2Contract().isolated_graph()
+        graph["accepted_packets"] = [packet]
+        self.assertEqual(self.tool.validate_graph(graph, session), [])
+
+        graph["surfaces"][0].update(
+            terminal_classification="ISOLATED_EVIDENCE",
+            terminal_refs=["isolated-1"],
+        )
+        errors = self.tool.validate_graph(graph, session)
+        self.assertTrue(
+            any("REACHABLE candidate" in error and "surface-web" in error for error in errors),
+            errors,
+        )
+
+
 class RenderLintCleanupContract(unittest.TestCase):
     SECTION_TITLES = (
         "Document identity",
@@ -4778,7 +5950,27 @@ class RenderLintCleanupContract(unittest.TestCase):
             feature["chain_coverage"][3]["rationale"] = "The operator requires report:read permission."
             feature["chain_coverage"][6]["rationale"] = "Permission denial returns a 403 boundary result."
             packet = packet_graph_packet()
-            packet["candidate_functions"] = [{"feature_id": "feature-1"}]
+            packet["discovered_surface_ids"] = ["surface-web"]
+            packet["discovery_evidence_refs"] = ["evidence-1"]
+            packet["roles"] = [
+                {
+                    "role_id": "role-operator",
+                    "capabilities": ["feature-1"],
+                    "evidence_refs": ["evidence-1"],
+                }
+            ]
+            packet["candidate_functions"] = [
+                {
+                    "function_id": "feature-1",
+                    "name": "Example feature",
+                    "domain": "reporting",
+                    "surface_ids": ["surface-web"],
+                    "roles": ["role-operator"],
+                    "state": "Reachable",
+                    "production_reachability": "REACHABLE",
+                    "evidence_refs": ["evidence-1"],
+                }
+            ]
             packet["excluded_hypotheses"] = ["candidate-excluded-by-registration-search"]
             session = self.bind_accepted_packet(graph, packet)
             self.assertEqual(self.tool.validate_graph(graph, session), [])
@@ -5290,6 +6482,21 @@ class RenderLintCleanupContract(unittest.TestCase):
             errors = self.tool.verify_stable_snapshot(snapshot, project)
             self.assertTrue(any("manifest" in error.lower() for error in errors), errors)
 
+    def test_RenderLintCleanup_stability_ignores_only_the_approved_output_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "project"
+            output = project / "feature-map.md"
+            snapshot = self.snapshot(root, output_path=output)
+            output.write_text("# Published map\n", encoding="utf-8")
+            self.assertEqual(
+                self.tool.verify_stable_snapshot(snapshot, project), []
+            )
+            (project / "unexpected.md").write_text("changed\n", encoding="utf-8")
+            self.assertTrue(
+                self.tool.verify_stable_snapshot(snapshot, project)
+            )
+
     def test_RenderLintCleanup_cleanup_returns_only_exact_disjoint_roots(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir).resolve()
@@ -5461,6 +6668,33 @@ class RenderLintCleanupContract(unittest.TestCase):
                 with self.assertRaisesRegex(self.tool.ContractError, "reservation"):
                     self.tool._publish_linted_bytes(draft, output, expected_digest)
             self.assertEqual(output.read_bytes(), competitor_bytes)
+
+    def test_RenderLintCleanup_publish_retries_transient_windows_file_identity_observation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            draft = root / "draft.md"
+            output = root / "feature-map.md"
+            draft_bytes = b"# Linted feature map\n"
+            draft.write_bytes(draft_bytes)
+            expected_digest = hashlib.sha256(draft_bytes).hexdigest()
+            real_stat = self.tool.Path.stat
+            transient_observations = 0
+
+            def transient_stat(path: Path, *args: object, **kwargs: object) -> object:
+                nonlocal transient_observations
+                observed = real_stat(path, *args, **kwargs)
+                if Path(path) == output and observed.st_size == 32 and transient_observations < 2:
+                    transient_observations += 1
+                    class TransientStat:
+                        st_dev = observed.st_dev
+                        st_ino = observed.st_ino + 1
+                    return TransientStat()
+                return observed
+
+            with mock.patch.object(self.tool.Path, "stat", transient_stat):
+                self.tool._publish_linted_bytes(draft, output, expected_digest)
+            self.assertEqual(transient_observations, 2)
+            self.assertEqual(output.read_bytes(), draft_bytes)
 
     def test_RenderLintCleanup_snapshot_drift_exits_four_before_render_or_publish(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

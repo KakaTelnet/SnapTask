@@ -434,6 +434,8 @@ EXPECTED_FEATURE_FIELDS = (
     "contrary_evidence_refs",
     "coverage_refs",
     "unknowns",
+    "material_conflicts",
+    "high_impact_assessment",
 )
 
 EXPECTED_EVIDENCE_FIELDS = (
@@ -610,6 +612,11 @@ class AnalysisProtocolContract(ReferenceContractMixin, unittest.TestCase):
 
     def test_final_validation_render_and_cleanup_preserve_output(self) -> None:
         self.assert_reference_clauses(
+            "`CAPTURE_INITIAL_SNAPSHOT`: write the returned `request_template` to the returned request path, run the returned `snapshot` command template, then run the returned `session-resume` template",
+            "Never substitute an evaluator or host source fingerprint for this canonical snapshot",
+            "`BUILD_INVENTORY`: run the returned deterministic `inventory` command arguments and do not synthesize inventory fields manually",
+            "`RECORD_FINAL_VALID_FEATURE_GRAPH`: record the returned current-snapshot graph artifact unchanged",
+            "`RENDER_DRAFT`, `LINT_DRAFT`, and `PUBLISH_MARKDOWN`: execute the returned command arguments in that exact order",
             "Validate the session, task graph, evidence graph, feature IDs, evidence, chain_coverage, "
             "state, confidence, coverage, and statistics",
             "Render and lint a temporary Markdown file before atomically moving it to output_path",
@@ -699,6 +706,7 @@ class EvidenceModelContract(ReferenceContractMixin, unittest.TestCase):
             "Semantic feature identity and granularity",
             "Primary containers",
             "Feature and role records",
+            "Executable normalization",
             "Current behavior and product intent",
             "Reachability, dead code, and chain coverage",
             "State and confidence adjudication",
@@ -735,6 +743,26 @@ class EvidenceModelContract(ReferenceContractMixin, unittest.TestCase):
             "After focused role investigation, keep confidence Low while the actor remains unidentified",
             "When evidence identifies the actor, supersede or merge the placeholder and invalidate "
             "dependent role matrices, feature splits, statistics, and rendered sections before recomputing them",
+        )
+
+    def test_executable_normalization_uses_the_runtime_graph_contract(self) -> None:
+        self.assert_reference_clauses(
+            "`INITIALIZE_FEATURE_GRAPH_DRAFT` is a deterministic state action",
+            "`NORMALIZE_FEATURE_SURFACE` is the executable semantic unit",
+            "Normalize exactly the named authoritative surface in one work cycle",
+            "Only after every authoritative surface has a terminal record may the workflow enter graph validation",
+            "When a later accepted packet is absent from the current graph, `NORMALIZE_ACCEPTED_PACKET_DELTA` precedes surface-by-surface work",
+            "Do not erase the first reconnaissance or rebuild the graph from the remediation packet",
+            "The normalization action is complete only after accepted packet evidence has been synthesized into canonical evidence, roles, surfaces, current or non-current features, isolated evidence where needed, terminal investigation items, reverse references, and reconciled coverage counts",
+            "Do not validate or record the graph while it still contains template markers",
+            "Every accepted packet remains immutable inside `accepted_packets`; normalization deduplicates product capabilities without rewriting Subagent evidence",
+            "Every detailed feature also records `material_conflicts` and `high_impact_assessment`; the latter binds the main-Agent risk decision, canonical risk categories, second-investigation decision, and rationale",
+            "Use `item_templates` and `enum_contract` as the executable shape and vocabulary for every nested record",
+            "When `session-next` returns `REPAIR_GRAPH_MECHANICS`, run its exact command as one state action",
+            "The deterministic tool may derive only canonical evidence reverse links, reconciled counts, unambiguous feature-to-investigation-item coverage links, and owner-task assignment bookkeeping",
+            "It must not choose feature identity, state, confidence, role meaning, terminal classification, conflict materiality, or any other product semantics",
+            "For `CORRECT_FEATURE_GRAPH`, correct every returned `validation_errors` entry in the same action, then run `validate-graph` and checkpoint before responding",
+            "For `RECORD_VALID_FEATURE_GRAPH`, record `artifact_event_template` unchanged and checkpoint before transitioning to deep research",
         )
 
     def test_reachability_chain_state_and_confidence_rules_are_complete(self) -> None:
@@ -913,6 +941,30 @@ class InvestigationContract(ReferenceContractMixin, unittest.TestCase):
             "Every referral emitted by a packet has classification PENDING_MAIN until the main Agent classifies it",
         )
 
+    def test_runtime_guidance_is_executable_without_reverse_engineering(self) -> None:
+        self.assert_reference_clauses(
+            "Treat `session-next` as the executable authority for the next state action",
+            "When `session-next` returns `event_template`, write that exact object to the event file and change only fields explicitly marked for main-Agent input",
+            "The initial reconnaissance template uses `permissions` as an object registry, never an array",
+            "For `DISPATCH_SUBAGENT_AND_SUBMIT`, give the Subagent the returned `task` and `packet_template`; fill every null semantic field from evidence, then persist `submission_event_template` exactly",
+            "For `CORRECT_AND_VALIDATE_PACKET`, correct only the returned `validation_errors` against `packet_template` and run `validate-packet` in the same bounded correction transaction",
+            "Treat `correction_allowed_fields` as an exact allowlist and preserve every other field from `rejected_packet_path`; the deterministic validator rejects a lossy replacement even when the replacement is otherwise schema-valid",
+            "Use every returned `packet_item_templates` object as the exact shape for repeated nested items; replace its placeholder values but do not replace an object with a path string",
+            "Treat a surface ID as one observable product entry or trigger, not as a channel label shared by unrelated functions",
+            "Packet role capabilities and candidate-function role assignments form one bidirectional set and must reconcile without inventing a global adjudication",
+            "Never run `validate-packet` while the task is `RUNNING`: persist the packet and the returned submission event in the same work cycle",
+            "If `session-next` returns `SUBMIT_EXISTING_PACKET`, persist its `event_template` exactly without redispatching; only a later `VALIDATE_PACKET` action validates the submitted packet",
+            "For `BUILD_PRODUCT_MODEL`, derive the bounded product boundary, roles, semantic domains, surfaces, capability candidates, referrals, unresolved questions, and fanout recommendation from every path in `input_packet_paths`",
+            "The first broad-and-deep reconnaissance remains the global base; each later omission-remediation packet augments it and never replaces it",
+            "For `PLAN_INVESTIGATIONS`, write `plan_template` to `output_path` and make one explicit `fanout_decision`",
+            "use `RECONNAISSANCE_ONLY` with zero tasks only when one small semantic product boundary needs no ordinary domain Subagent; otherwise use `DOMAIN_TASKS` and instantiate complete, non-overlapping tasks from `task_item_template`",
+            "In `DOMAIN_INVESTIGATION`, follow each returned task action and persist `CLOSE_INVESTIGATION_PLAN.event_template` only after every planned task is `ACCEPTED` or `BLOCKED`",
+            "For `PLAN_DEEP_RESEARCH`, write the returned plan unchanged; execute every Low-confidence, material-conflict, and required high-impact task, preserving sibling task blinding",
+            "For `DISPATCH_BLIND_OMISSION_AUDIT`, do not expose the draft graph; the same independent auditor receives the blind artifact and graph only in `DISPATCH_COMPARATIVE_OMISSION_AUDIT`",
+            "Record `RECORD_CLEAR_OMISSION_AUDIT.artifact_event_template` only for a validated CLEAR comparison; for GAPS_FOUND, apply `INVALIDATE_OMISSION_GAPS.cause_template` and resume from its earliest affected phase",
+            "Do not inspect `feature_map_tool.py` or a JSON schema to discover an event or task payload during normal operation",
+        )
+
     def test_subagent_permissions_and_execution_prohibitions_are_exact(self) -> None:
         self.assert_reference_clauses(
             "Subagents cannot build, test, start services, install dependencies, or execute repository or project scripts",
@@ -960,6 +1012,9 @@ class InvestigationContract(ReferenceContractMixin, unittest.TestCase):
             "Comparative audit receives the independent candidate inventory and validated draft graph without the main Agent's reasoning",
             "Material audit findings reopen the relevant investigation phase and never enter final Markdown directly",
             "Omission audit never substitutes for required conflict or high-impact independent investigation",
+            "For `GAPS_FOUND`, persist `INVALIDATE_OMISSION_GAPS.cause_template`; it always reopens `INITIAL_RECONNAISSANCE`",
+            "one `omission-remediation` Subagent task instead of reusing the original packet or repeating the whole-project reconnaissance",
+            "The main Agent rebuilds the product model from the original and remediation packets, replans against their exact packet set, and applies `NORMALIZE_ACCEPTED_PACKET_DELTA`",
         )
 
     def test_opposite_or_unsafe_investigation_semantics_are_absent(self) -> None:
@@ -1328,7 +1383,9 @@ class FeatureMapSkillContract(unittest.TestCase):
         self.assertIn(EXPECTED_LOOP, normalized)
         self.assert_body_clauses(
             "Load focus, decisions, permissions, phase, pending question, and task state from the "
-            "session rather than conversation memory"
+            "session rather than conversation memory",
+            "Validate snapshot identity from the trusted current snapshot record on every cycle; "
+            "invoke `snapshot` only in SNAPSHOT and FINAL_VALIDATION",
         )
 
     def test_one_question_and_output_target_behavior(self) -> None:

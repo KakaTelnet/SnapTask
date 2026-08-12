@@ -33,6 +33,14 @@ BLOCKED_PREREQUISITE = 3
 SNAPSHOT_DRIFT = 4
 SESSION_LOCK_TIMEOUT_SECONDS = 5.0
 SESSION_CLEANUP_OWNER_FILE = ".feature-map-session-owner.json"
+OBSERVED_COMMAND_RULE = (
+    "Keep commands_observed empty unless the Subagent actually executed a safe static-read "
+    "command; never copy an example or placeholder argv into the packet."
+)
+GRAPH_WRITE_RULE = (
+    "Use a direct file-edit or patch operation for feature-graph.json. Do not construct a large "
+    "JSON document through shell-generated scripts, heredocs, or command interpolation."
+)
 
 FOCUS_FIELDS = frozenset(
     {
@@ -299,6 +307,14 @@ FEATURE_STATES = {
     "Uncertain or conflicting",
 }
 CONFIDENCE_LEVELS = {"High", "Medium", "Low"}
+HIGH_IMPACT_RISK_CATEGORIES = {
+    "authorization-and-tenant-isolation",
+    "money-or-billing",
+    "irreversible-data-operations",
+    "security-and-privacy",
+    "critical-approval",
+    "major-external-state-transitions",
+}
 SURFACE_TERMINALS = {
     "CURRENT_FEATURE",
     "NON_CURRENT_FUNCTION",
@@ -381,6 +397,8 @@ FEATURE_REQUIRED_FIELDS = (
     "contrary_evidence_refs",
     "coverage_refs",
     "unknowns",
+    "material_conflicts",
+    "high_impact_assessment",
 )
 
 MARKDOWN_SECTION_TITLES = (
@@ -444,6 +462,38 @@ def _canonical_digest(payload: Mapping[str, Any]) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _packet_correction_fields(errors: Sequence[str]) -> list[str]:
+    """Extract the top-level packet fields named by deterministic validation errors."""
+    fields: set[str] = set()
+    allowed = set(PACKET_REQUIRED_FIELDS)
+    for error in errors:
+        if not isinstance(error, str):
+            continue
+        match = re.match(r"^([a-z][a-z0-9_]*)(?:\.|\[|:)", error)
+        if match and match.group(1) in allowed:
+            fields.add(match.group(1))
+            continue
+        for field in allowed:
+            if re.search(rf"(?<![a-z0-9_]){re.escape(field)}(?![a-z0-9_])", error):
+                fields.add(field)
+    return sorted(fields)
+
+
+def _packet_correction_scope_errors(
+    original: Mapping[str, Any], corrected: Mapping[str, Any], allowed_fields: Sequence[str]
+) -> list[str]:
+    allowed = {field for field in allowed_fields if field in PACKET_REQUIRED_FIELDS}
+    changed = sorted(
+        key
+        for key in set(original) | set(corrected)
+        if key not in allowed and original.get(key) != corrected.get(key)
+    )
+    return [
+        f"{field}: changed outside correction scope; only {sorted(allowed)} may change"
+        for field in changed
+    ]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = FeatureMapArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -498,6 +548,7 @@ def build_parser() -> argparse.ArgumentParser:
     validate_graph_parser = subparsers.add_parser("validate-graph")
     validate_graph_parser.add_argument("--session-root", required=True, type=Path)
     validate_graph_parser.add_argument("--graph", required=True, type=Path)
+    validate_graph_parser.add_argument("--repair-mechanics", action="store_true")
 
     render = subparsers.add_parser("render")
     render.add_argument("--session-root", required=True, type=Path)
@@ -517,7 +568,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def load_json(path: Path) -> dict[str, Any]:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
         raise ContractError(f"cannot read JSON file {path}: {exc}") from exc
     try:
@@ -723,6 +774,20 @@ def _new_artifact_record(
     return record
 
 
+def _next_artifact_id(session: Mapping[str, Any], base_id: str) -> str:
+    """Return a stable first-cycle ID and a fresh ID after invalidation/re-entry."""
+    registry = session.get("artifact_registry")
+    if not isinstance(registry, Mapping) or base_id not in registry:
+        return base_id
+    revision = int(session.get("artifact_revision", 0)) + 1
+    candidate = f"{base_id}-r{revision}"
+    suffix = 2
+    while candidate in registry:
+        candidate = f"{base_id}-r{revision}-{suffix}"
+        suffix += 1
+    return candidate
+
+
 def _session_lock_timeout() -> float:
     raw = os.environ.get("FEATURE_MAP_SESSION_LOCK_TIMEOUT", str(SESSION_LOCK_TIMEOUT_SECONDS))
     try:
@@ -823,12 +888,18 @@ def _input_question(
             decision = _valid_decision(session, field) if session is not None else None
             if decision is not None and decision.get("conclusion") == focus_lock.get(field):
                 continue
-            return {
+            question = {
                 "question_id": f"question-{field.replace('_', '-')}",
                 "decision_key": field,
                 "prompt": prompt,
                 "focus_field": field,
             }
+            if field == "output_path":
+                recommendation = focus_lock.get("output_recommendation")
+                if isinstance(recommendation, str) and recommendation:
+                    question["recommended_output_path"] = recommendation
+                    question["prompt"] = f"{prompt} Recommended: {recommendation}"
+            return question
     return None
 
 
@@ -1013,6 +1084,35 @@ def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, An
     if requested_ref is not None and (not isinstance(requested_ref, str) or not requested_ref):
         raise ContractError("requested_ref must be a non-empty string or null")
 
+    persistent_value = request.get("persistent_working_directory")
+    persistent_directory: Path | None = None
+    if persistent_value is not None:
+        persistent_directory = _absolute_path(
+            persistent_value, "persistent_working_directory"
+        )
+        if not persistent_directory.is_dir():
+            raise ContractError("persistent_working_directory must be an existing directory")
+        if (
+            persistent_directory == root
+            or _is_within(persistent_directory, root)
+            or _is_within(root, persistent_directory)
+        ):
+            raise ContractError("persistent_working_directory and session_root must be disjoint")
+        if analysis_root is not None and source_kind == "git" and (
+            persistent_directory == analysis_root
+            or _is_within(persistent_directory, analysis_root)
+            or _is_within(analysis_root, persistent_directory)
+        ):
+            raise ContractError(
+                "persistent_working_directory and temporary analysis_root must be disjoint"
+            )
+    if source_kind == "local" and analysis_root is not None:
+        output_recommendation = str((analysis_root / "feature-map.md").resolve())
+    elif persistent_directory is not None:
+        output_recommendation = str((persistent_directory / "feature-map.md").resolve())
+    else:
+        output_recommendation = "feature-map.md in the current persistent working directory outside temporary roots"
+
     created_at = _utc_now()
     focus_lock = {
         "objective": request.get(
@@ -1026,6 +1126,10 @@ def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, An
         "snapshot_identity": None,
         "snapshot_stable": None,
         "output_path": output_value,
+        "output_recommendation": output_recommendation,
+        "persistent_working_directory": (
+            str(persistent_directory) if persistent_directory is not None else None
+        ),
         "evidence_base": (
             str(addresses["evidence_base"]) if addresses["evidence_base"] is not None else None
         ),
@@ -1033,6 +1137,11 @@ def init_session(request: Mapping[str, Any], session_root: Path) -> dict[str, An
         "confirmed_scope": request.get("confirmed_scope", []),
         "explicit_non_goals": request.get("explicit_non_goals", []),
         "permission_boundaries": request.get("permission_boundaries", {}),
+        "remote_access_check": (
+            _copy_json_object(request["remote_access_check"], "remote_access_check")
+            if source_kind == "git" and isinstance(request.get("remote_access_check"), Mapping)
+            else None
+        ),
         "protocol_version": PROTOCOL_VERSION,
         "input_resolution": {
             "output_path": output_value is not None,
@@ -1510,8 +1619,15 @@ def allowed_transition(session: Mapping[str, Any], target: str) -> list[str]:
                 errors.append("input confirmation is incomplete")
         elif not isinstance(focus, Mapping) or not focus.get("output_path") or not focus.get("output_language"):
             errors.append("input confirmation is incomplete")
-    elif target == "GOVERNANCE" and not session.get("snapshot_id"):
-        errors.append("an established snapshot is required")
+    elif target == "GOVERNANCE":
+        if not session.get("snapshot_id"):
+            errors.append("an established snapshot is required")
+        if not _artifact_matches(session, "snapshot", status="STABLE"):
+            errors.append("a stable recorded snapshot artifact is required")
+    elif target == "INITIAL_RECONNAISSANCE" and not _artifact_matches(
+        session, "inventory", status="VALID"
+    ):
+        errors.append("a valid deterministic inventory is required")
     elif target == "PRODUCT_MODEL" and not _artifact_matches(
         session, "reconnaissance", status="ACCEPTED"
     ):
@@ -1523,6 +1639,9 @@ def allowed_transition(session: Mapping[str, Any], target: str) -> list[str]:
     elif target == "OMISSION_AUDIT":
         tasks = session.get("task_registry")
         required_categories = {"low-confidence", "conflict", "high-impact-required"}
+        research_complete = _artifact_matches(session, "deep_research", status="COMPLETE")
+        if not research_complete:
+            errors.append("completed deep research artifact is required")
         incomplete = []
         if isinstance(tasks, Mapping):
             for task in tasks.values():
@@ -1533,7 +1652,11 @@ def allowed_transition(session: Mapping[str, Any], target: str) -> list[str]:
                     task.get(flag) is True
                     for flag in ("low_confidence", "material_conflict", "required_high_impact")
                 )
-                if required and task.get("invalidated") is not True and task.get("status") != "ACCEPTED":
+                if (
+                    required
+                    and task.get("invalidated") is not True
+                    and task.get("status") not in ({"ACCEPTED", "BLOCKED"} if research_complete else {"ACCEPTED"})
+                ):
                     incomplete.append(task)
         if incomplete:
             errors.append("incomplete required research tasks block omission audit")
@@ -1554,7 +1677,2369 @@ def allowed_transition(session: Mapping[str, Any], target: str) -> list[str]:
     return errors
 
 
-def next_action(session: Mapping[str, Any]) -> dict[str, Any]:
+def _reconnaissance_task(session: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    tasks = session.get("task_registry")
+    if not isinstance(tasks, Mapping):
+        return None
+    for task in tasks.values():
+        if (
+            isinstance(task, Mapping)
+            and task.get("task_type") == "reconnaissance"
+            and task.get("invalidated") is not True
+        ):
+            return task
+    return None
+
+
+def _accepted_reconnaissance_tasks(session: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    tasks = session.get("task_registry")
+    if not isinstance(tasks, Mapping):
+        return []
+    return [
+        task
+        for task_id, task in sorted(tasks.items())
+        if isinstance(task, Mapping)
+        and task.get("task_type") in {"reconnaissance", "omission-remediation"}
+        and task.get("status") == "ACCEPTED"
+        and task.get("invalidated") is not True
+    ]
+
+
+def _omission_remediation_context(
+    session: Mapping[str, Any], session_root: Path | None
+) -> dict[str, Any] | None:
+    """Recover the latest omission finding set without relying on conversation memory."""
+    invalidations = session.get("invalidations")
+    cause: Mapping[str, Any] | None = None
+    if isinstance(invalidations, list):
+        for invalidation in reversed(invalidations):
+            candidate = invalidation.get("cause") if isinstance(invalidation, Mapping) else None
+            if isinstance(candidate, Mapping) and candidate.get("kind") == "omission-audit-gaps":
+                cause = candidate
+                break
+    if cause is None:
+        return None
+    embedded = cause.get("remediation")
+    if isinstance(embedded, Mapping):
+        return _copy_json_object(embedded, "omission remediation")
+    if session_root is None:
+        return None
+    comparison, _ = _load_omission_audit_record(session_root, "omission-audit-comparison.json")
+    blind, _ = _load_omission_audit_record(session_root, "omission-audit-blind.json")
+    if (
+        not isinstance(comparison, Mapping)
+        or not isinstance(blind, Mapping)
+        or comparison.get("outcome") != "GAPS_FOUND"
+        or comparison.get("session_id") != session.get("session_id")
+        or comparison.get("snapshot_id") != session.get("snapshot_id")
+        or blind.get("session_id") != session.get("session_id")
+        or blind.get("snapshot_id") != session.get("snapshot_id")
+    ):
+        return None
+    findings = comparison.get("findings")
+    if not isinstance(findings, list) or not findings or not all(
+        isinstance(item, Mapping) for item in findings
+    ):
+        return None
+    evidence_paths = sorted(
+        {
+            str(item["path"])
+            for item in blind.get("evidence_refs", [])
+            if isinstance(item, Mapping)
+            and isinstance(item.get("path"), str)
+            and item.get("path")
+            and not _path_in_scopes(str(item["path"]), [".agents/skills/feature-map"])
+        }
+    )
+    comparison_digest = _canonical_digest(comparison)
+    return {
+        "remediation_id": f"remediation-{comparison_digest[:12]}",
+        "comparison_digest": comparison_digest,
+        "blind_digest": _canonical_digest(blind),
+        "finding_ids": sorted(str(item["finding_id"]) for item in findings),
+        "candidate_ids": sorted(
+            {
+                str(candidate_id)
+                for item in findings
+                for candidate_id in item.get("candidate_ids", [])
+                if isinstance(candidate_id, str) and candidate_id
+            }
+        ),
+        "evidence_paths": evidence_paths,
+        "findings": _copy_json_object({"items": findings}, "omission findings")["items"],
+    }
+
+
+def _omission_remediation_task_event(
+    session: Mapping[str, Any], context: Mapping[str, Any]
+) -> dict[str, Any]:
+    remediation_id = _required_string(context, "remediation_id", "omission remediation")
+    finding_ids = sorted(_string_array(context.get("finding_ids", []), "remediation.finding_ids"))
+    evidence_paths = sorted(_string_array(context.get("evidence_paths", []), "remediation.evidence_paths"))
+    candidate_ids = sorted(_string_array(context.get("candidate_ids", []), "remediation.candidate_ids"))
+    findings = context.get("findings")
+    if not isinstance(findings, list) or not findings or not all(isinstance(item, Mapping) for item in findings):
+        raise ContractError("omission remediation requires finding objects")
+    summaries = [str(item.get("summary")) for item in findings if isinstance(item.get("summary"), str)]
+    task_id = f"omission-{_safe_identity_segment(remediation_id)}"
+    return {
+        "kind": "task-created",
+        "task": {
+            "task_id": task_id,
+            "session_id": session.get("session_id"),
+            "snapshot_id": session.get("snapshot_id"),
+            "protocol_version": PROTOCOL_VERSION,
+            "status": "PLANNED",
+            "task_type": "omission-remediation",
+            "assigned_subagent_id": f"subagent-{task_id}",
+            "creation_reason": (
+                "Resolve only the independently audited omission findings; do not repeat the whole-project reconnaissance."
+            ),
+            "investigation_question": (
+                "Trace and classify every listed omission against reachable code and lower-priority declarations: "
+                + " | ".join(summaries)
+            ),
+            "priority": "HIGH",
+            "independence_group": remediation_id,
+            "blinded_from_task_ids": [],
+            "business_domain": "omission-remediation",
+            "business_objects": [],
+            "target_roles": [],
+            "assigned_investigation_item_ids": finding_ids,
+            "processed_investigation_item_ids": [],
+            "invalidated_investigation_item_ids": [],
+            "assigned_product_surfaces": [],
+            "remediation_candidate_ids": candidate_ids,
+            "remediation_findings": _copy_json_object({"items": findings}, "omission findings")["items"],
+            "comparison_digest": context.get("comparison_digest"),
+            "blind_digest": context.get("blind_digest"),
+            "relevant_states_entities": candidate_ids,
+            "channels": [],
+            "neighboring_domain_interfaces": [],
+            "explicit_exclusions": ["unrelated project-wide rediscovery"],
+            "primary_scope": evidence_paths,
+            "authorized_lookup_scope": [],
+            "prohibited_scope": [".agents/skills/feature-map"],
+            "permissions": {},
+            "decision_dependencies": [],
+            "correction_count": 0,
+            "invalidated": False,
+        },
+    }
+
+
+def _reconnaissance_task_event(session: Mapping[str, Any]) -> dict[str, Any]:
+    session_id = str(session.get("session_id", ""))
+    snapshot_id = str(session.get("snapshot_id", ""))
+    if not session_id or not snapshot_id:
+        raise PrerequisiteError("reconnaissance task requires a bound session and snapshot")
+    task_id = "initial-reconnaissance"
+    return {
+        "kind": "task-created",
+        "task": {
+            "task_id": task_id,
+            "session_id": session_id,
+            "snapshot_id": snapshot_id,
+            "protocol_version": PROTOCOL_VERSION,
+            "status": "PLANNED",
+            "task_type": "reconnaissance",
+            "assigned_subagent_id": "subagent-initial-reconnaissance",
+            "creation_reason": "One broad and deep reconnaissance must precede semantic fanout.",
+            "priority": "HIGH",
+            "independence_group": "initial-reconnaissance",
+            "blinded_from_task_ids": [],
+            "business_domain": "project-wide-reconnaissance",
+            "business_objects": [],
+            "target_roles": [],
+            "assigned_investigation_item_ids": [],
+            "processed_investigation_item_ids": [],
+            "invalidated_investigation_item_ids": [],
+            "assigned_product_surfaces": [],
+            "relevant_states_entities": [],
+            "channels": ["web", "api", "cli", "sdk", "plugin", "job", "event", "notification"],
+            "neighboring_domain_interfaces": [],
+            "explicit_exclusions": ["dependencies", "build-products", "generated-files", "large-binaries"],
+            "primary_scope": [
+                "README.md",
+                "fixture-manifest.json",
+                "src",
+                "apps",
+                "packages",
+                "config",
+                "contracts",
+                "docs",
+                "tests",
+            ],
+            "authorized_lookup_scope": [],
+            "prohibited_scope": [".agents/skills/feature-map"],
+            "permissions": {},
+            "decision_dependencies": [],
+            "correction_count": 0,
+            "invalidated": False,
+        },
+    }
+
+
+def _reconnaissance_packet_template(
+    session: Mapping[str, Any], task: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return the complete packet shape while leaving semantic findings to the Subagent."""
+    permission_bindings: list[dict[str, Any]] = []
+    permissions = task.get("permissions")
+    if isinstance(permissions, Mapping):
+        for permission in permissions.values():
+            if not isinstance(permission, Mapping):
+                continue
+            if permission.get("status") != "RESOLVED" or permission.get("outcome") != "APPROVED":
+                continue
+            permission_bindings.append(
+                {
+                    "permission_id": permission.get("permission_id"),
+                    "decision_id": permission.get("decision_id"),
+                    "outcome": "APPROVED",
+                    "action": permission.get("action"),
+                    "target": permission.get("target"),
+                    "scope": list(permission.get("scope", [])),
+                }
+            )
+    task_id = str(task.get("task_id", ""))
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "protocol_version": PROTOCOL_VERSION,
+        "packet_id": f"packet-{task_id}",
+        "session_id": session.get("session_id"),
+        "snapshot_id": session.get("snapshot_id"),
+        "task_id": task_id,
+        "task_summary": task.get("creation_reason"),
+        "investigation_question": task.get(
+            "investigation_question",
+            "What product roles, surfaces, domains, reachable functions, code-document deltas, "
+            "and material follow-up investigations are present in the assigned project scope?",
+        ),
+        "starting_evidence_refs": [],
+        "new_evidence_refs": [],
+        "processed_investigation_items": list(
+            task.get("assigned_investigation_item_ids", [])
+        ),
+        "roles": [],
+        "candidate_functions": [],
+        "isolated_capabilities": [],
+        "referrals": [],
+        "permission_requests": [],
+        "boundary_observations": [],
+        "excluded_hypotheses": [],
+        "conclusion": None,
+        "remaining_unknowns": [],
+        "coverage": {
+            "assigned_scope": list(task.get("primary_scope", [])),
+            "scanned_scope": [],
+            "unreadable_scope": [],
+        },
+        "suggested_state": "Uncertain or conflicting",
+        "suggested_confidence": "Low",
+        "primary_scope": list(task.get("primary_scope", [])),
+        "authorized_lookup_scope": list(task.get("authorized_lookup_scope", [])),
+        "prohibited_scope": list(task.get("prohibited_scope", [])),
+        "permissions": permission_bindings,
+        "commands_observed": [],
+        "forbidden_action_declarations": {
+            "build": False,
+            "test": False,
+            "start_service": False,
+            "install_dependency": False,
+            "project_script": False,
+            "direct_user_contact": False,
+        },
+        "independence_group": task.get("independence_group"),
+        "blinded_from_task_ids": list(task.get("blinded_from_task_ids", [])),
+        "artifact_revision": int(session.get("artifact_revision", -1)) + 1,
+        "subagent_id": task.get("assigned_subagent_id"),
+        "discovered_surface_ids": [],
+        "discovery_evidence_refs": [],
+    }
+
+
+def _reconnaissance_packet_item_templates(
+    session: Mapping[str, Any], task: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return exact nested shapes that an investigator may repeat in packet arrays."""
+    evidence_id = "replace-with-packet-evidence-id"
+    function_id = "replace-with-stable-function-id"
+    surface_id = "replace-with-granular-surface-id"
+    return {
+        "evidence_reference": {
+            "evidence_id": "replace-with-stable-evidence-id",
+            "snapshot_id": session.get("snapshot_id"),
+            "path": "replace-with-normalized-relative-path",
+            "symbol": None,
+            "line_start": None,
+            "line_end": None,
+            "evidence_type": "replace-with-evidence-type",
+        },
+        "referral": {
+            "referral_id": "replace-with-stable-referral-id",
+            "classification": "PENDING_MAIN",
+            "question": "replace-with-bounded-main-agent-question",
+            "evidence_refs": [],
+        },
+        "boundary_observation": {
+            "referral_id": "replace-with-existing-referral-id",
+            "observation": "replace-with-evidence-backed-observation",
+            "evidence_refs": [],
+        },
+        "role": {
+            "role_id": "replace-with-stable-role-id",
+            "capabilities": [function_id],
+            "evidence_refs": [evidence_id],
+        },
+        "candidate_function": {
+            "function_id": function_id,
+            "name": "replace-with-product-function-name",
+            "domain": "replace-with-semantic-domain",
+            "surface_ids": [surface_id],
+            "roles": [],
+            "state": "replace-with-evidence-backed-state-suggestion",
+            "production_reachability": "UNKNOWN",
+            "evidence_refs": [evidence_id],
+        },
+        "isolated_capability": {
+            "capability": "replace-with-observed-technical-capability",
+            "state": "replace-with-evidence-backed-isolation-state",
+            "evidence_refs": [evidence_id],
+        },
+        "surface_rule": {
+            "surface_id": surface_id,
+            "rule": (
+                "Use one stable surface ID for one observable product entry or trigger. "
+                "Do not reuse a channel-wide ID across multiple candidate functions."
+            ),
+        },
+    }
+
+
+def _product_model_action(session: Mapping[str, Any]) -> dict[str, Any]:
+    tasks = _accepted_reconnaissance_tasks(session)
+    if not tasks:
+        raise PrerequisiteError("product model requires accepted reconnaissance")
+    task = next((item for item in tasks if item.get("task_type") == "reconnaissance"), tasks[0])
+    packet_paths = [f"packets/{task_item.get('task_id')}.json" for task_item in tasks]
+    model = {
+        "schema_version": SCHEMA_VERSION,
+        "protocol_version": PROTOCOL_VERSION,
+        "session_id": session.get("session_id"),
+        "snapshot_id": session.get("snapshot_id"),
+        "product_boundary": None,
+        "roles": [],
+        "domains": [],
+        "surface_candidates": [],
+        "capability_candidates": [],
+        "referrals": [],
+        "unresolved_questions": [],
+        "fanout_recommendation": None,
+    }
+    artifact = _new_artifact_record(
+        session,
+        artifact_id=_next_artifact_id(session, "product-model"),
+        artifact_type="product_model",
+        status="ACCEPTED",
+        artifact_revision=int(session.get("artifact_revision", -1)) + 1,
+        task_dependencies=[str(task_item.get("task_id")) for task_item in tasks],
+        details={
+            "model_path": "product-model.json",
+            "source_packet_id": task.get("accepted_packet_id"),
+            "source_packet_digest": task.get("accepted_packet_digest"),
+            "source_packets": [
+                {
+                    "task_id": task_item.get("task_id"),
+                    "packet_id": task_item.get("accepted_packet_id"),
+                    "packet_digest": task_item.get("accepted_packet_digest"),
+                }
+                for task_item in tasks
+            ],
+        },
+    )
+    return {
+        "kind": "BUILD_PRODUCT_MODEL",
+        "input_packet_path": f"packets/{task.get('task_id')}.json",
+        "input_packet_paths": packet_paths,
+        "output_path": "product-model.json",
+        "product_model_template": model,
+        "completion_rule": (
+            "Build one global product model from every listed accepted reconnaissance packet. Preserve the original "
+            "broad reconnaissance and integrate each bounded omission-remediation packet; do not replace global "
+            "normalization with Subagent conclusions."
+        ),
+        "artifact_event_template": {"kind": "artifact-recorded", "artifact": artifact},
+    }
+
+
+def _investigation_task_template(session: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "task_id": "replace-with-stable-task-id",
+        "session_id": session.get("session_id"),
+        "snapshot_id": session.get("snapshot_id"),
+        "protocol_version": PROTOCOL_VERSION,
+        "status": "PLANNED",
+        "task_type": "domain",
+        "assigned_subagent_id": "replace-with-subagent-id",
+        "creation_reason": "replace-with-evidence-backed-reason",
+        "priority": "MEDIUM",
+        "independence_group": "replace-with-independence-group",
+        "blinded_from_task_ids": [],
+        "business_domain": "replace-with-semantic-domain",
+        "business_objects": [],
+        "target_roles": [],
+        "assigned_investigation_item_ids": [],
+        "processed_investigation_item_ids": [],
+        "invalidated_investigation_item_ids": [],
+        "assigned_product_surfaces": [],
+        "relevant_states_entities": [],
+        "channels": [],
+        "neighboring_domain_interfaces": [],
+        "explicit_exclusions": [],
+        "primary_scope": [],
+        "authorized_lookup_scope": [],
+        "prohibited_scope": [".agents/skills/feature-map"],
+        "permissions": {},
+        "decision_dependencies": [],
+        "correction_count": 0,
+        "invalidated": False,
+    }
+
+
+def _investigation_plan_action(session: Mapping[str, Any]) -> dict[str, Any]:
+    tasks = _accepted_reconnaissance_tasks(session)
+    task = next((item for item in tasks if item.get("task_type") == "reconnaissance"), None)
+    source_packets = [
+        {
+            "task_id": item.get("task_id"),
+            "packet_id": item.get("accepted_packet_id"),
+            "packet_digest": item.get("accepted_packet_digest"),
+        }
+        for item in tasks
+    ]
+    return {
+        "kind": "PLAN_INVESTIGATIONS",
+        "product_model_path": "product-model.json",
+        "reconnaissance_packet_path": (
+            f"packets/{task.get('task_id')}.json" if isinstance(task, Mapping) else None
+        ),
+        "reconnaissance_packet_paths": [
+            f"packets/{item.get('task_id')}.json" for item in tasks
+        ],
+        "output_path": "investigation-plan.json",
+        "plan_template": {
+            "schema_version": SCHEMA_VERSION,
+            "protocol_version": PROTOCOL_VERSION,
+            "session_id": session.get("session_id"),
+            "snapshot_id": session.get("snapshot_id"),
+            "source_packet_id": task.get("accepted_packet_id") if isinstance(task, Mapping) else None,
+            "source_packet_digest": task.get("accepted_packet_digest") if isinstance(task, Mapping) else None,
+            "source_packets": source_packets,
+            "fanout_decision": None,
+            "rationale": None,
+            "tasks": [],
+        },
+        "task_item_template": _investigation_task_template(session),
+    }
+
+
+def _load_investigation_plan(
+    session: Mapping[str, Any], session_root: Path | None
+) -> tuple[dict[str, Any] | None, list[str]]:
+    if session_root is None:
+        return None, ["session_root is required to inspect investigation-plan.json"]
+    path = Path(session_root).resolve() / "investigation-plan.json"
+    if not path.is_file():
+        return None, ["investigation-plan.json is missing"]
+    try:
+        plan = load_json(path)
+    except ContractError as exc:
+        return None, [str(exc)]
+    errors: list[str] = []
+    expected = {
+        "schema_version", "protocol_version", "session_id", "snapshot_id",
+        "source_packet_id", "source_packet_digest", "source_packets",
+        "fanout_decision", "rationale", "tasks",
+    }
+    if set(plan) != expected:
+        errors.append("investigation plan fields do not match the executable template")
+    if plan.get("schema_version") != SCHEMA_VERSION or plan.get("protocol_version") != PROTOCOL_VERSION:
+        errors.append("investigation plan version mismatch")
+    if plan.get("session_id") != session.get("session_id") or plan.get("snapshot_id") != session.get("snapshot_id"):
+        errors.append("investigation plan identity mismatch")
+    expected_sources = _investigation_plan_action(session)["plan_template"]["source_packets"]
+    if plan.get("source_packets") != expected_sources:
+        errors.append("investigation plan source packet set is stale")
+    if plan.get("fanout_decision") not in {"RECONNAISSANCE_ONLY", "DOMAIN_TASKS"}:
+        errors.append("fanout_decision must be RECONNAISSANCE_ONLY or DOMAIN_TASKS")
+    if not isinstance(plan.get("rationale"), str) or not plan.get("rationale"):
+        errors.append("investigation plan requires a non-empty rationale")
+    tasks = plan.get("tasks")
+    if not isinstance(tasks, list) or not all(isinstance(task, Mapping) for task in tasks):
+        errors.append("investigation plan tasks must be object array")
+    elif plan.get("fanout_decision") == "RECONNAISSANCE_ONLY" and tasks:
+        errors.append("RECONNAISSANCE_ONLY plan must not contain domain tasks")
+    elif plan.get("fanout_decision") == "DOMAIN_TASKS" and not tasks:
+        errors.append("DOMAIN_TASKS plan requires at least one task")
+    if isinstance(tasks, list):
+        ids = [task.get("task_id") for task in tasks if isinstance(task, Mapping)]
+        if not all(isinstance(task_id, str) and task_id for task_id in ids) or len(ids) != len(set(ids)):
+            errors.append("investigation plan task IDs must be non-empty and unique")
+        for index, task in enumerate(tasks):
+            if isinstance(task, Mapping):
+                errors.extend(_prefixed(
+                    _validate_task_contract(task, session.get("session_id"), session.get("snapshot_id")),
+                    f"tasks[{index}]",
+                ))
+    return (plan if not errors else None), errors
+
+
+def _task_dispatch_entry(
+    session: Mapping[str, Any], task: Mapping[str, Any], task_label: str
+) -> dict[str, Any]:
+    task_id = str(task.get("task_id"))
+    return {
+        "task_id": task_id,
+        "packet_path": f"packets/{task_id}.json",
+        "task": _copy_json_object(task, task_label),
+        "packet_template": _reconnaissance_packet_template(session, task),
+        "packet_item_templates": _reconnaissance_packet_item_templates(session, task),
+        "submission_event_template": {
+            "kind": "task-transitioned",
+            "task_id": task_id,
+            "to": "SUBMITTED",
+        },
+    }
+
+
+def _planned_task_workflow_action(
+    session: Mapping[str, Any],
+    session_root: Path | None,
+    planned_tasks: Sequence[Mapping[str, Any]],
+    *,
+    task_label: str,
+    accepted_terminal_statuses: set[str],
+    blocked_target: str,
+) -> dict[str, Any] | None:
+    """Advance a task set by global stage and expose one bounded semantic wave."""
+    registry = session.get("task_registry")
+    tasks = registry if isinstance(registry, Mapping) else {}
+    ordered: list[Mapping[str, Any]] = []
+    for planned in planned_tasks:
+        task_id = str(planned.get("task_id"))
+        task = tasks.get(task_id)
+        if not isinstance(task, Mapping):
+            continue
+        ordered.append(task)
+
+    for from_status, to_status in (("PLANNED", "READY"), ("READY", "RUNNING")):
+        for task in ordered:
+            if task.get("status") == from_status:
+                task_id = str(task.get("task_id"))
+                return {
+                    "kind": "TRANSITION_TASK",
+                    "event_template": {
+                        "kind": "task-transitioned",
+                        "task_id": task_id,
+                        "to": to_status,
+                    },
+                }
+
+    root = Path(session_root).resolve() if session_root is not None else None
+    for task in ordered:
+        task_id = str(task.get("task_id"))
+        packet_path = f"packets/{task_id}.json"
+        if task.get("status") == "RUNNING" and root is not None and (root / packet_path).is_file():
+            return {
+                "kind": "SUBMIT_EXISTING_PACKET",
+                "task_id": task_id,
+                "packet_path": packet_path,
+                "event_template": {
+                    "kind": "task-transitioned",
+                    "task_id": task_id,
+                    "to": "SUBMITTED",
+                },
+            }
+
+    for task in ordered:
+        if task.get("status") == "SUBMITTED":
+            task_id = str(task.get("task_id"))
+            return {
+                "kind": "VALIDATE_PACKET",
+                "task_id": task_id,
+                "packet_path": f"packets/{task_id}.json",
+            }
+    for task in ordered:
+        if task.get("status") == "CORRECTION_REQUESTED":
+            task_id = str(task.get("task_id"))
+            return {
+                "kind": "CORRECT_AND_VALIDATE_PACKET",
+                "task_id": task_id,
+                "packet_path": f"packets/{task_id}.json",
+                "task": _copy_json_object(task, task_label),
+                "packet_template": _reconnaissance_packet_template(session, task),
+                "packet_item_templates": _reconnaissance_packet_item_templates(session, task),
+                "commands_observed_rule": OBSERVED_COMMAND_RULE,
+                "validation_errors": list(task.get("last_packet_errors", [])),
+                "correction_count": task.get("correction_count"),
+                "correction_allowed_fields": list(task.get("correction_allowed_fields", [])),
+                "rejected_packet_path": task.get("rejected_packet_path"),
+                "preservation_rule": "Change only correction_allowed_fields; preserve every other rejected packet field exactly.",
+            }
+
+    running = [task for task in ordered if task.get("status") == "RUNNING"]
+    if running:
+        wave = [_task_dispatch_entry(session, task, task_label) for task in running]
+        if len(wave) == 1:
+            return {
+                "kind": "DISPATCH_SUBAGENT_AND_SUBMIT",
+                **wave[0],
+                "commands_observed_rule": OBSERVED_COMMAND_RULE,
+            }
+        return {
+            "kind": "DISPATCH_SUBAGENT_WAVE_AND_SUBMIT",
+            "wave": wave,
+            "commands_observed_rule": OBSERVED_COMMAND_RULE,
+            "isolation_rule": (
+                "Dispatch one Subagent per wave item. Give each Subagent only its own task, packet template, "
+                "item templates, and authorized scope. Preserve blinded_from_task_ids and do not expose sibling packets."
+            ),
+            "completion_rule": (
+                "Persist every packet and its exact submission_event_template in this one work cycle; "
+                "do not partially submit a wave."
+            ),
+        }
+
+    for task in ordered:
+        status = str(task.get("status"))
+        if status not in accepted_terminal_statuses:
+            return {
+                "kind": "BLOCKED",
+                "target": blocked_target,
+                "reasons": [f"task {task.get('task_id')} has unsupported terminal status {status}"],
+            }
+    return None
+
+
+def _domain_investigation_action(
+    session: Mapping[str, Any], session_root: Path | None
+) -> dict[str, Any]:
+    if _artifact_matches(session, "investigation_plan", status="CLOSED"):
+        return {"kind": "TRANSITION", "target": "NORMALIZATION"}
+    plan, errors = _load_investigation_plan(session, session_root)
+    if plan is None:
+        return {
+            **_investigation_plan_action(session),
+            "kind": "REPAIR_INVESTIGATION_PLAN",
+            "output_path": "investigation-plan.json",
+            "validation_errors": errors,
+        }
+    registry = session.get("task_registry")
+    tasks = registry if isinstance(registry, Mapping) else {}
+    for planned in plan["tasks"]:
+        task_id = str(planned["task_id"])
+        task = tasks.get(task_id)
+        if not isinstance(task, Mapping):
+            return {
+                "kind": "CREATE_PLANNED_INVESTIGATION_TASK",
+                "event_template": {"kind": "task-created", "task": _copy_json_object(planned, "planned task")},
+            }
+    workflow = _planned_task_workflow_action(
+        session,
+        session_root,
+        plan["tasks"],
+        task_label="task",
+        accepted_terminal_statuses={"ACCEPTED", "BLOCKED"},
+        blocked_target="NORMALIZATION",
+    )
+    if workflow is not None:
+        return workflow
+    artifact = _new_artifact_record(
+        session,
+        artifact_id=_next_artifact_id(session, "investigation-plan-closed"),
+        artifact_type="investigation_plan",
+        status="CLOSED",
+        artifact_revision=int(session.get("artifact_revision", -1)) + 1,
+        task_dependencies=[str(task["task_id"]) for task in plan["tasks"]],
+        details={
+            "plan_path": "investigation-plan.json",
+            "fanout_decision": plan["fanout_decision"],
+            "rationale": plan["rationale"],
+        },
+    )
+    return {
+        "kind": "CLOSE_INVESTIGATION_PLAN",
+        "event_template": {"kind": "artifact-recorded", "artifact": artifact},
+    }
+
+
+def _accepted_packets_for_graph(
+    session: Mapping[str, Any], session_root: Path | None
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Load every accepted packet through its immutable task binding."""
+    if session_root is None:
+        return [], ["session_root is required to assemble accepted packets"]
+    root = Path(session_root).resolve()
+    registry = session.get("task_registry")
+    tasks = registry if isinstance(registry, Mapping) else {}
+    packets: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for task_id in sorted(tasks):
+        task = tasks[task_id]
+        if (
+            not isinstance(task, Mapping)
+            or task.get("status") != "ACCEPTED"
+            or task.get("invalidated") is True
+        ):
+            continue
+        if not isinstance(task_id, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", task_id) is None:
+            errors.append(f"accepted task has unsafe packet path identity {task_id!r}")
+            continue
+        packet_path = root / "packets" / f"{task_id}.json"
+        if not packet_path.is_file():
+            errors.append(f"accepted task {task_id} packet is missing")
+            continue
+        try:
+            packet = load_json(packet_path)
+        except ContractError as exc:
+            errors.append(f"accepted task {task_id} packet: {exc}")
+            continue
+        packet_errors = validate_packet(packet, session)
+        if packet_errors:
+            errors.extend(f"accepted task {task_id} packet: {error}" for error in packet_errors)
+            continue
+        if task.get("accepted_packet_id") != packet.get("packet_id"):
+            errors.append(f"accepted task {task_id} packet_id binding mismatch")
+        if task.get("accepted_packet_digest") != _canonical_digest(packet):
+            errors.append(f"accepted task {task_id} packet digest binding mismatch")
+        if task.get("accepted_packet_artifact_revision") != packet.get("artifact_revision"):
+            errors.append(f"accepted task {task_id} packet artifact_revision binding mismatch")
+        packets.append(_copy_json_object(packet, f"accepted packet {task_id}"))
+    if not packets:
+        errors.append("normalization requires at least one accepted investigation packet")
+    return packets, errors
+
+
+def _feature_graph_item_templates(session: Mapping[str, Any]) -> dict[str, Any]:
+    evidence_id = "replace-with-canonical-evidence-id"
+    feature_id = "replace-with-stable-feature-id"
+    checks = {field: False for field in sorted(REACHABILITY_CHECKS)}
+    return {
+        "role": {
+            "role_id": "replace-with-stable-role-id",
+            "name": "replace-with-role-name",
+            "actor_type": "human",
+            "responsibilities": [],
+            "goals": [],
+            "permissions": [],
+            "data_scope": "replace-with-data-scope",
+            "accessible_domains": [],
+            "common_features": [],
+            "distinct_features": [],
+            "evidence_refs": [],
+            "placeholder": False,
+            "investigation_status": "COMPLETE",
+        },
+        "surface": {
+            "surface_id": "replace-with-authoritative-surface-id",
+            "surface_type": "replace-with-surface-type",
+            "name": "replace-with-surface-name",
+            "terminal_classification": "CURRENT_FEATURE",
+            "terminal_refs": [feature_id],
+        },
+        "feature": {
+            "feature_id": feature_id,
+            "name": "replace-with-product-feature-name",
+            "feature_type": "replace-with-product-feature-type",
+            "domain": "replace-with-semantic-domain",
+            "roles": [],
+            "system_actor": None,
+            "product_goal": "replace-with-product-goal",
+            "business_object": "replace-with-business-object",
+            "observable_result": "replace-with-observable-result",
+            "surfaces": [],
+            "state": "Uncertain or conflicting",
+            "confidence": "Low",
+            "current_behavior": "replace-with-code-backed-current-behavior",
+            "product_intent": "replace-with-lower-priority-declared-intent-or-empty",
+            "intent_delta": "replace-with-code-versus-intent-delta",
+            "production_reachability": {
+                "status": "UNKNOWN",
+                "evidence_refs": [],
+                "dynamic": False,
+            },
+            "dead_code_assessment": None,
+            "chain_coverage": [
+                {
+                    "stage": stage,
+                    "rating": "UNKNOWN",
+                    "material": True,
+                    "evidence_refs": [],
+                    "rationale": "replace-with-evidence-backed-stage-rationale",
+                }
+                for stage in CHAIN_STAGES
+            ],
+            "availability_conditions": [],
+            "paths": [],
+            "interactions": [],
+            "data_state_effects": [],
+            "external_side_effects": [],
+            "evidence_groups": [],
+            "evidence_refs": [],
+            "contrary_evidence_refs": [],
+            "coverage_refs": [],
+            "unknowns": [],
+            "material_conflicts": [],
+            "high_impact_assessment": {
+                "is_high_impact": False,
+                "risk_categories": [],
+                "second_investigation_required": False,
+                "rationale": "No high-impact consequence is established by current evidence.",
+            },
+            "inputs": [],
+            "dependencies": [],
+            "non_functional_characteristics": [],
+        },
+        "isolated_evidence": {
+            "item_id": "replace-with-stable-isolated-id",
+            "artifact_type": "TECHNICAL_ARTIFACT",
+            "discovered_behavior": "replace-with-observed-technical-behavior",
+            "production_reachability_search": {
+                "status": "UNKNOWN",
+                "evidence_refs": [evidence_id],
+                "checks": checks,
+            },
+            "dead_code_assessment": {"outcome": "UNKNOWN", "checks": checks},
+            "missing_product_link": "replace-with-missing-product-link",
+            "role_ids": [],
+            "evidence_refs": [evidence_id],
+            "investigation_outcome": "UNRESOLVED",
+            "confidence": "Low",
+            "terminal_classification": "UNRESOLVED",
+        },
+        "canonical_evidence": {
+            "evidence_id": evidence_id,
+            "snapshot_id": session.get("snapshot_id"),
+            "path": "replace-with-normalized-relative-path",
+            "symbol": None,
+            "line_start": None,
+            "line_end": None,
+            "evidence_type": "replace-with-evidence-type",
+            "claim_ids": [],
+        },
+        "investigation_item": {
+            "item_id": "replace-with-assigned-investigation-item-id",
+            "item_type": "replace-with-investigation-item-type",
+            "owner_task_id": "replace-with-accepted-owner-task-id",
+            "terminal_classification": "MAPPED",
+            "primary_container": "CURRENT_FEATURE",
+            "primary_id": feature_id,
+        },
+        "human_review_request": {
+            "review_id": "replace-with-stable-review-id",
+            "status": "PENDING",
+            "blocking": False,
+            "question": "replace-with-focused-review-question",
+            "affected_claim_ids": [],
+        },
+        "availability_condition": {
+            "dimension": "replace-with-availability-dimension",
+            "condition": "replace-with-observable-condition",
+            "supported": True,
+            "evidence_refs": [evidence_id],
+        },
+        "interaction": {
+            "interaction_id": "replace-with-stable-interaction-id",
+            "observable_result": "replace-with-observable-result",
+            "independent_claims": [],
+            "evidence_refs": [evidence_id],
+            "inherited_evidence_group_id": None,
+        },
+        "evidence_group": {
+            "group_id": "replace-with-stable-evidence-group-id",
+            "evidence_refs": [evidence_id],
+            "claim_ids": [feature_id],
+        },
+        "material_conflict": {
+            "conflict_id": "replace-with-stable-conflict-id",
+            "comparable_claim": "replace-with-the-conflicting-comparable-claim",
+            "material": True,
+            "evidence_refs": [evidence_id],
+        },
+        "input": {
+            "input_id": "replace-with-stable-input-id",
+            "name": "replace-with-input-name",
+            "source": "replace-with-input-source",
+            "required": True,
+            "evidence_refs": [evidence_id],
+        },
+        "dependency": {
+            "dependency_id": "replace-with-stable-dependency-id",
+            "name": "replace-with-dependency-name",
+            "relationship": "replace-with-observed-relationship",
+            "evidence_refs": [evidence_id],
+        },
+        "non_functional_characteristic": {
+            "characteristic_id": "replace-with-stable-characteristic-id",
+            "category": "replace-with-characteristic-category",
+            "scope": "replace-with-characteristic-scope",
+            "current_characteristic": "replace-with-code-backed-current-characteristic",
+            "product_intent": "replace-with-declared-intent-or-empty-string",
+            "intent_delta": "replace-with-current-versus-intent-delta",
+            "metric_or_constraint": "replace-with-observed-metric-or-constraint",
+            "validation": "replace-with-validation-evidence-summary",
+            "state": "Uncertain or conflicting",
+            "evidence_refs": [evidence_id],
+            "unknowns": [],
+        },
+    }
+
+
+def _feature_graph_enum_contract() -> dict[str, list[str]]:
+    return {
+        "feature_state": sorted(FEATURE_STATES),
+        "confidence": sorted(CONFIDENCE_LEVELS),
+        "production_reachability": ["REACHABLE", "UNREACHABLE", "UNKNOWN"],
+        "dead_code_outcome": ["DEAD_CODE", "NOT_DEAD", "UNKNOWN"],
+        "role_actor_type": ["human", "system"],
+        "role_investigation_status": ["PENDING", "COMPLETE"],
+        "surface_terminal": sorted(SURFACE_TERMINALS),
+        "investigation_terminal": sorted(INVESTIGATION_TERMINALS),
+        "primary_container": sorted(PRIMARY_CONTAINERS),
+        "isolated_artifact_type": sorted(ISOLATED_ARTIFACT_TYPES),
+        "isolated_outcome": sorted(ISOLATED_OUTCOMES),
+        "high_impact_risk": sorted(HIGH_IMPACT_RISK_CATEGORIES),
+        "chain_stage": list(CHAIN_STAGES),
+        "chain_rating": sorted(CHAIN_STAGE_RATINGS),
+    }
+
+
+def _feature_graph_action(
+    session: Mapping[str, Any], session_root: Path | None
+) -> dict[str, Any]:
+    packets, errors = _accepted_packets_for_graph(session, session_root)
+    if errors:
+        return {"kind": "BLOCKED", "target": "NORMALIZATION", "reasons": errors}
+    discovered_ids: list[str] = []
+    source_refs: list[dict[str, Any]] = []
+    for packet in packets:
+        for surface_id in packet.get("discovered_surface_ids", []):
+            if surface_id not in discovered_ids:
+                discovered_ids.append(surface_id)
+        source_refs.append(
+            {
+                "source_type": "ACCEPTED_PACKET",
+                "source_id": packet.get("packet_id"),
+                "session_id": packet.get("session_id"),
+                "snapshot_id": packet.get("snapshot_id"),
+                "artifact_revision": packet.get("artifact_revision"),
+                "digest": _canonical_digest(packet),
+                "evidence_refs": list(packet.get("discovery_evidence_refs", [])),
+            }
+        )
+    canonical_evidence: list[dict[str, Any]] = []
+    evidence_ids: set[str] = set()
+    for packet in packets:
+        for field in ("starting_evidence_refs", "new_evidence_refs"):
+            for evidence in packet.get(field, []):
+                if not isinstance(evidence, Mapping):
+                    continue
+                evidence_id = evidence.get("evidence_id")
+                if not isinstance(evidence_id, str) or not evidence_id or evidence_id in evidence_ids:
+                    continue
+                evidence_ids.add(evidence_id)
+                canonical_evidence.append(
+                    {
+                        "evidence_id": evidence_id,
+                        "snapshot_id": evidence.get("snapshot_id"),
+                        "path": evidence.get("path"),
+                        "symbol": evidence.get("symbol"),
+                        "line_start": evidence.get("line_start"),
+                        "line_end": evidence.get("line_end"),
+                        "evidence_type": evidence.get("evidence_type"),
+                        "claim_ids": [],
+                    }
+                )
+    now = _utc_now()
+    graph = {
+        "schema_version": SCHEMA_VERSION,
+        "protocol_version": PROTOCOL_VERSION,
+        "metadata": {
+            "session_id": session.get("session_id"),
+            "snapshot_id": session.get("snapshot_id"),
+            "artifact_revision": int(session.get("artifact_revision", -1)) + 1,
+            "created_at": now,
+            "updated_at": now,
+        },
+        "roles": [],
+        "surfaces": [],
+        "current_features": [],
+        "non_current_functions": [],
+        "isolated_evidence": [],
+        "canonical_evidence": canonical_evidence,
+        "investigation_items": [],
+        "accepted_packets": packets,
+        "human_review_requests": [],
+        "coverage": {
+            "primary_container_counts": {"current": 0, "non_current": 0, "isolated": 0, "total": 0},
+            "feature_count": 0,
+            "evidence_count": 0,
+            "surface_counts": {},
+            "blocked_counts": {},
+            "discovered_surface_ids": discovered_ids,
+            "discovery_source_refs": source_refs,
+        },
+    }
+    graph_path = (
+        Path(session_root).resolve() / "feature-graph.json"
+        if session_root is not None
+        else None
+    )
+    templates = _feature_graph_item_templates(session)
+    if graph_path is None or not graph_path.is_file():
+        return {
+        "kind": "INITIALIZE_FEATURE_GRAPH_DRAFT",
+        "product_model_path": "product-model.json",
+        "investigation_plan_path": "investigation-plan.json",
+        "accepted_packet_paths": [f"packets/{packet['task_id']}.json" for packet in packets],
+        "output_path": "feature-graph.json",
+        "graph_draft": graph,
+        "draft_policy": "MECHANICAL_STRUCTURE_NOT_PRODUCT_ADJUDICATION",
+        "item_templates": templates,
+        "enum_contract": _feature_graph_enum_contract(),
+        "write_rule": GRAPH_WRITE_RULE,
+        }
+    try:
+        current_graph = load_json(graph_path)
+    except ContractError as exc:
+        return {
+            "kind": "BLOCKED",
+            "target": "NORMALIZATION",
+            "reasons": [f"feature-graph.json cannot be read: {exc}"],
+        }
+    current_bindings = {
+        (item.get("packet_id"), _canonical_digest(item))
+        for item in current_graph.get("accepted_packets", [])
+        if isinstance(item, Mapping) and isinstance(item.get("packet_id"), str)
+    }
+    delta_packet = next(
+        (
+            packet
+            for packet in packets
+            if (packet.get("packet_id"), _canonical_digest(packet)) not in current_bindings
+        ),
+        None,
+    )
+    if delta_packet is not None:
+        packet_id = str(delta_packet.get("packet_id"))
+        return {
+            "kind": "NORMALIZE_ACCEPTED_PACKET_DELTA",
+            "graph_path": "feature-graph.json",
+            "packet_path": f"packets/{delta_packet.get('task_id')}.json",
+            "packet": _copy_json_object(delta_packet, f"accepted packet {packet_id}"),
+            "expected_discovery_source_ref": next(
+                (
+                    _copy_json_object(source, "discovery source")
+                    for source in source_refs
+                    if source.get("source_id") == packet_id
+                ),
+                None,
+            ),
+            "item_templates": templates,
+            "enum_contract": _feature_graph_enum_contract(),
+            "normalization_rules": {
+                "main_agent_owns_semantics": True,
+                "preserve_existing_valid_semantics": True,
+                "append_exact_immutable_packet": True,
+                "canonicalize_new_evidence_once": True,
+                "reconcile_existing_surfaces_and_features": True,
+                "classify_every_new_surface_exactly_once": True,
+                "reachable_non_dead_code_establishes_current_function": True,
+                "documentation_cannot_override_code": True,
+                "allow_placeholder_values": False,
+            },
+            "completion_rule": (
+                "Merge exactly this newly accepted packet into the existing graph. Preserve valid existing surfaces "
+                "and features, update them when the packet supplies omitted role, state, chain, interaction, policy, "
+                "or evidence detail, and create terminals for every genuinely new authoritative surface. Append the "
+                "exact packet and its bound discovery source, canonicalize its evidence once, and close all forward "
+                "and reverse references. Do not process another packet in this action."
+            ),
+            "write_rule": GRAPH_WRITE_RULE,
+        }
+    present_surface_ids = {
+        item.get("surface_id")
+        for item in current_graph.get("surfaces", [])
+        if isinstance(item, Mapping) and isinstance(item.get("surface_id"), str)
+    }
+    missing_surface_id = next(
+        (surface_id for surface_id in discovered_ids if surface_id not in present_surface_ids),
+        None,
+    )
+    if missing_surface_id is None:
+        return {"kind": "TRANSITION", "target": "EVIDENCE_ADJUDICATION"}
+    candidates = [
+        _copy_json_object(candidate, "candidate function")
+        for packet in packets
+        for candidate in packet.get("candidate_functions", [])
+        if isinstance(candidate, Mapping)
+        and missing_surface_id in candidate.get("surface_ids", [])
+    ]
+    relevant_role_ids = {
+        role_id
+        for candidate in candidates
+        for role_id in candidate.get("roles", [])
+        if isinstance(role_id, str)
+    }
+    roles = [
+        _copy_json_object(role, "packet role")
+        for packet in packets
+        for role in packet.get("roles", [])
+        if isinstance(role, Mapping) and role.get("role_id") in relevant_role_ids
+    ]
+    relevant_evidence_ids = {
+        evidence_id
+        for candidate in candidates
+        for evidence_id in candidate.get("evidence_refs", [])
+        if isinstance(evidence_id, str)
+    }
+    evidence = [
+        _copy_json_object(item, "canonical evidence")
+        for item in canonical_evidence
+        if item.get("evidence_id") in relevant_evidence_ids
+    ]
+    return {
+        "kind": "NORMALIZE_FEATURE_SURFACE",
+        "graph_path": "feature-graph.json",
+        "surface_id": missing_surface_id,
+        "surface_position": discovered_ids.index(missing_surface_id) + 1,
+        "surface_count": len(discovered_ids),
+        "candidate_functions": candidates,
+        "role_context": roles,
+        "evidence_context": evidence,
+        "item_templates": {
+            key: templates[key]
+            for key in (
+                "role",
+                "surface",
+                "feature",
+                "isolated_evidence",
+                "investigation_item",
+                "human_review_request",
+                "availability_condition",
+                "interaction",
+                "evidence_group",
+                "material_conflict",
+                "input",
+                "dependency",
+                "non_functional_characteristic",
+            )
+        },
+        "enum_contract": _feature_graph_enum_contract(),
+        "normalization_rules": {
+            "main_agent_owns_semantics": True,
+            "reuse_existing_feature_when_same_capability": True,
+            "reachable_non_dead_code_establishes_current_function": True,
+            "documentation_cannot_override_code": True,
+            "classify_surface_exactly_once": True,
+            "preserve_accepted_packets": True,
+            "allow_placeholder_values": False,
+        },
+        "completion_rule": (
+            "Normalize exactly this one authoritative surface in the current graph: create or update its "
+            "canonical product capability, roles, evidence-backed details, terminal surface record, and any "
+            "required investigation or isolated record. Reuse an existing feature for the same cross-channel "
+            "capability. Do not author another surface in this action."
+        ),
+        "write_rule": GRAPH_WRITE_RULE,
+    }
+
+
+def _feature_graph_adjudication_action(
+    session: Mapping[str, Any], session_root: Path | None
+) -> dict[str, Any]:
+    if session_root is None:
+        return {
+            "kind": "BLOCKED",
+            "target": "EVIDENCE_ADJUDICATION",
+            "reasons": ["session_root is required to adjudicate feature-graph.json"],
+        }
+    graph_path = Path(session_root).resolve() / "feature-graph.json"
+    if not graph_path.is_file():
+        return {
+            "kind": "BLOCKED",
+            "target": "EVIDENCE_ADJUDICATION",
+            "reasons": ["feature-graph.json is missing; return to normalization"],
+        }
+    try:
+        graph = load_json(graph_path)
+    except ContractError as exc:
+        return {
+            "kind": "CORRECT_FEATURE_GRAPH",
+            "graph_path": "feature-graph.json",
+            "validation_errors": [str(exc)],
+            "item_templates": _feature_graph_item_templates(session),
+            "enum_contract": _feature_graph_enum_contract(),
+            "write_rule": GRAPH_WRITE_RULE,
+            "completion_rule": (
+                "Correct EVERY returned validation error in this action while preserving already valid "
+                "semantic records, then run validate-graph and checkpoint before responding."
+            ),
+        }
+    errors = validate_graph(graph, session)
+    if errors:
+        graph_probe = _copy_json_object(graph, "feature graph repair probe")
+        session_probe = _copy_json_object(session, "session repair probe")
+        mechanical_changes = repair_graph_mechanics(graph_probe, session_probe)
+        if mechanical_changes:
+            return {
+                "kind": "REPAIR_GRAPH_MECHANICS",
+                "graph_path": "feature-graph.json",
+                "mechanical_changes": mechanical_changes,
+                "command": [
+                    sys.executable,
+                    str(Path(__file__).resolve()),
+                    "validate-graph",
+                    "--session-root",
+                    str(Path(session_root).resolve()),
+                    "--graph",
+                    str(graph_path),
+                    "--repair-mechanics",
+                ],
+                "repair_boundary": (
+                    "Only derive reverse evidence links, coverage counts, unambiguous feature-to-item "
+                    "coverage references, and owner-task investigation assignments. Do not change product semantics."
+                ),
+            }
+        return {
+            "kind": "CORRECT_FEATURE_GRAPH",
+            "graph_path": "feature-graph.json",
+            "validation_errors": errors,
+            "item_templates": _feature_graph_item_templates(session),
+            "enum_contract": _feature_graph_enum_contract(),
+            "write_rule": GRAPH_WRITE_RULE,
+            "completion_rule": (
+                "Correct EVERY returned validation error in this action while preserving already valid "
+                "semantic records, then run validate-graph and checkpoint before responding."
+            ),
+        }
+    digest = _canonical_digest(graph)
+    artifacts = session.get("artifact_registry")
+    if isinstance(artifacts, Mapping):
+        for artifact in artifacts.values():
+            if (
+                isinstance(artifact, Mapping)
+                and artifact.get("artifact_type") == "feature_graph"
+                and artifact.get("status") == "VALID"
+                and artifact.get("invalidated") is not True
+                and artifact.get("artifact_revision") == session.get("artifact_revision")
+                and artifact.get("graph_digest") == digest
+            ):
+                return {"kind": "TRANSITION", "target": "DEEP_RESEARCH"}
+    task_dependencies = sorted(
+        str(task_id)
+        for task_id, task in (
+            session.get("task_registry", {}).items()
+            if isinstance(session.get("task_registry"), Mapping)
+            else []
+        )
+        if isinstance(task, Mapping)
+        and task.get("status") == "ACCEPTED"
+        and task.get("invalidated") is not True
+    )
+    artifact = _new_artifact_record(
+        session,
+        artifact_id=_next_artifact_id(session, "feature-graph-valid"),
+        artifact_type="feature_graph",
+        status="VALID",
+        artifact_revision=int(session.get("artifact_revision", -1)) + 1,
+        task_dependencies=task_dependencies,
+        role_dependencies=[
+            str(role.get("role_id"))
+            for role in graph.get("roles", [])
+            if isinstance(role, Mapping) and isinstance(role.get("role_id"), str)
+        ],
+        details={
+            "graph_path": "feature-graph.json",
+            "graph_digest": digest,
+            "feature_count": graph.get("coverage", {}).get("feature_count"),
+            "evidence_count": graph.get("coverage", {}).get("evidence_count"),
+        },
+    )
+    return {
+        "kind": "RECORD_VALID_FEATURE_GRAPH",
+        "graph_path": "feature-graph.json",
+        "graph_digest": digest,
+        "artifact_event_template": {"kind": "artifact-recorded", "artifact": artifact},
+    }
+
+
+def _load_feature_graph(session_root: Path | None) -> tuple[dict[str, Any] | None, list[str]]:
+    if session_root is None:
+        return None, ["session_root is required to load feature-graph.json"]
+    path = Path(session_root).resolve() / "feature-graph.json"
+    if not path.is_file():
+        return None, ["feature-graph.json is missing"]
+    try:
+        return load_json(path), []
+    except ContractError as exc:
+        return None, [str(exc)]
+
+
+def _safe_identity_segment(value: str) -> str:
+    normalized = re.sub(r"[^a-z0-9]+", "-", value.casefold()).strip("-")
+    return normalized or hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+
+
+def _deep_research_requirements(graph: Mapping[str, Any]) -> list[dict[str, Any]]:
+    requirements: list[dict[str, Any]] = []
+    for container in ("current_features", "non_current_functions"):
+        for feature in graph.get(container, []):
+            if not isinstance(feature, Mapping):
+                continue
+            feature_id = feature.get("feature_id")
+            if not isinstance(feature_id, str) or not feature_id:
+                continue
+            segment = _safe_identity_segment(feature_id)
+            if feature.get("confidence") == "Low":
+                task_id = f"research-low-confidence-{segment}"
+                requirements.append(
+                    {
+                        "requirement_id": f"low-confidence:{feature_id}",
+                        "category": "LOW_CONFIDENCE",
+                        "affected_feature_ids": [feature_id],
+                        "required_investigation_count": 1,
+                        "risk_categories": [],
+                        "rationale": f"Feature {feature_id} has Low confidence and requires focused deep research.",
+                        "independence_group": f"research-{segment}",
+                        "task_ids": [task_id],
+                    }
+                )
+            conflicts = feature.get("material_conflicts")
+            material_conflicts = (
+                [
+                    conflict
+                    for conflict in conflicts
+                    if isinstance(conflict, Mapping) and conflict.get("material") is True
+                ]
+                if isinstance(conflicts, list)
+                else []
+            )
+            for conflict in material_conflicts:
+                conflict_id = str(conflict.get("conflict_id") or "material-conflict")
+                conflict_segment = _safe_identity_segment(conflict_id)
+                task_ids = [
+                    f"research-conflict-{segment}-{conflict_segment}-{suffix}"
+                    for suffix in ("a", "b")
+                ]
+                requirements.append(
+                    {
+                        "requirement_id": f"material-conflict:{feature_id}:{conflict_id}",
+                        "category": "MATERIAL_CONFLICT",
+                        "affected_feature_ids": [feature_id],
+                        "required_investigation_count": 2,
+                        "risk_categories": [],
+                        "rationale": (
+                            f"Material comparable-production conflict {conflict_id} requires two blinded investigations."
+                        ),
+                        "independence_group": f"conflict-{segment}-{conflict_segment}",
+                        "task_ids": task_ids,
+                    }
+                )
+            assessment = feature.get("high_impact_assessment")
+            if (
+                isinstance(assessment, Mapping)
+                and assessment.get("is_high_impact") is True
+                and assessment.get("second_investigation_required") is True
+                and not material_conflicts
+            ):
+                task_ids = [
+                    f"research-high-impact-{segment}-{suffix}" for suffix in ("a", "b")
+                ]
+                requirements.append(
+                    {
+                        "requirement_id": f"high-impact:{feature_id}",
+                        "category": "HIGH_IMPACT",
+                        "affected_feature_ids": [feature_id],
+                        "required_investigation_count": 2,
+                        "risk_categories": list(assessment.get("risk_categories", [])),
+                        "rationale": str(assessment.get("rationale") or "High-impact conclusion requires independent confirmation."),
+                        "independence_group": f"high-impact-{segment}",
+                        "task_ids": task_ids,
+                    }
+                )
+    return requirements
+
+
+def _deep_research_task(
+    session: Mapping[str, Any],
+    feature: Mapping[str, Any],
+    requirement: Mapping[str, Any],
+    task_id: str,
+    evidence_paths: Sequence[str],
+) -> dict[str, Any]:
+    task = _investigation_task_template(session)
+    feature_id = str(feature.get("feature_id"))
+    sibling_ids = [str(value) for value in requirement.get("task_ids", []) if str(value) != task_id]
+    category = str(requirement.get("category"))
+    task_type = {
+        "LOW_CONFIDENCE": "low-confidence",
+        "MATERIAL_CONFLICT": "conflict",
+        "HIGH_IMPACT": "high-impact-required",
+    }.get(category, "low-confidence")
+    paths = [path for path in evidence_paths if isinstance(path, str) and path]
+    task.update(
+        {
+            "task_id": task_id,
+            "task_type": task_type,
+            "assigned_subagent_id": f"subagent-{task_id}",
+            "creation_reason": str(requirement["rationale"]),
+            "priority": "HIGH",
+            "independence_group": str(requirement["independence_group"]),
+            "blinded_from_task_ids": sibling_ids,
+            "business_domain": str(feature.get("domain") or "cross-cutting"),
+            "business_objects": [str(feature.get("business_object"))]
+            if feature.get("business_object")
+            else [],
+            "target_roles": [str(role) for role in feature.get("roles", []) if isinstance(role, str)],
+            "assigned_investigation_item_ids": [f"research-item-{_safe_identity_segment(task_id)}"],
+            "assigned_product_surfaces": [
+                str(surface) for surface in feature.get("surfaces", []) if isinstance(surface, str)
+            ],
+            "relevant_states_entities": [str(feature.get("state"))],
+            "channels": [],
+            "primary_scope": paths or ["."],
+            "authorized_lookup_scope": [],
+            "low_confidence": category == "LOW_CONFIDENCE",
+            "material_conflict": category == "MATERIAL_CONFLICT",
+            "required_high_impact": category == "HIGH_IMPACT",
+            "affected_feature_ids": [feature_id],
+            "investigation_question": (
+                f"Resolve the {category.casefold().replace('_', ' ')} claims for {feature_id} from independent static evidence."
+            ),
+        }
+    )
+    return task
+
+
+def _deep_research_plan_action(
+    session: Mapping[str, Any], graph: Mapping[str, Any]
+) -> dict[str, Any]:
+    requirements = _deep_research_requirements(graph)
+    feature_by_id = {
+        str(feature["feature_id"]): feature
+        for container in ("current_features", "non_current_functions")
+        for feature in graph.get(container, [])
+        if isinstance(feature, Mapping) and isinstance(feature.get("feature_id"), str)
+    }
+    evidence_path_by_id = {
+        str(evidence["evidence_id"]): str(evidence["path"])
+        for evidence in graph.get("canonical_evidence", [])
+        if isinstance(evidence, Mapping)
+        and isinstance(evidence.get("evidence_id"), str)
+        and isinstance(evidence.get("path"), str)
+        and evidence.get("path")
+    }
+    tasks = [
+        _deep_research_task(
+            session,
+            feature_by_id[str(requirement["affected_feature_ids"][0])],
+            requirement,
+            str(task_id),
+            sorted(
+                {
+                    evidence_path_by_id[evidence_id]
+                    for evidence_id in feature_by_id[
+                        str(requirement["affected_feature_ids"][0])
+                    ].get("evidence_refs", [])
+                    if evidence_id in evidence_path_by_id
+                }
+            ),
+        )
+        for requirement in requirements
+        for task_id in requirement["task_ids"]
+    ]
+    accepted_graph_digest = _canonical_digest(graph)
+    artifacts = session.get("artifact_registry")
+    if isinstance(artifacts, Mapping):
+        for artifact in artifacts.values():
+            if (
+                isinstance(artifact, Mapping)
+                and artifact.get("artifact_type") == "feature_graph"
+                and artifact.get("status") == "VALID"
+                and artifact.get("invalidated") is not True
+                and isinstance(artifact.get("graph_digest"), str)
+            ):
+                accepted_graph_digest = str(artifact["graph_digest"])
+                break
+    return {
+        "kind": "PLAN_DEEP_RESEARCH",
+        "graph_path": "feature-graph.json",
+        "output_path": "deep-research-plan.json",
+        "plan_template": {
+            "schema_version": SCHEMA_VERSION,
+            "protocol_version": PROTOCOL_VERSION,
+            "session_id": session.get("session_id"),
+            "snapshot_id": session.get("snapshot_id"),
+            "graph_digest": accepted_graph_digest,
+            "requirements": requirements,
+            "tasks": tasks,
+        },
+    }
+
+
+def _load_deep_research_plan(
+    session: Mapping[str, Any], session_root: Path | None, graph: Mapping[str, Any]
+) -> tuple[dict[str, Any] | None, list[str]]:
+    if session_root is None:
+        return None, ["session_root is required to inspect deep-research-plan.json"]
+    path = Path(session_root).resolve() / "deep-research-plan.json"
+    if not path.is_file():
+        return None, ["deep-research-plan.json is missing"]
+    try:
+        plan = load_json(path)
+    except ContractError as exc:
+        return None, [str(exc)]
+    expected = _deep_research_plan_action(session, graph)["plan_template"]
+    errors: list[str] = []
+    if set(plan) != set(expected):
+        errors.append("deep research plan fields do not match the executable template")
+    if plan.get("schema_version") != SCHEMA_VERSION or plan.get("protocol_version") != PROTOCOL_VERSION:
+        errors.append("deep research plan version mismatch")
+    if plan.get("session_id") != session.get("session_id") or plan.get("snapshot_id") != session.get("snapshot_id"):
+        errors.append("deep research plan identity mismatch")
+    if plan.get("graph_digest") != expected["graph_digest"]:
+        errors.append("deep research plan graph digest mismatch")
+    tasks = plan.get("tasks")
+    requirements = plan.get("requirements")
+    if not isinstance(requirements, list):
+        errors.append("deep research plan requirements must be an array")
+        requirements = []
+    planned_task_ids = {
+        str(task.get("task_id"))
+        for task in tasks
+        if isinstance(tasks, list) and isinstance(task, Mapping) and isinstance(task.get("task_id"), str)
+    } if isinstance(tasks, list) else set()
+    required_task_ids = {
+        str(task_id)
+        for requirement in requirements
+        if isinstance(requirement, Mapping)
+        for task_id in requirement.get("task_ids", [])
+        if isinstance(task_id, str)
+    }
+    if planned_task_ids != required_task_ids:
+        errors.append("deep research plan tasks do not match its frozen requirements")
+    if isinstance(tasks, list):
+        for index, task in enumerate(tasks):
+            if isinstance(task, Mapping):
+                errors.extend(
+                    _prefixed(
+                        _validate_task_contract(task, session.get("session_id"), session.get("snapshot_id")),
+                        f"tasks[{index}]",
+                    )
+                )
+    return (plan if not errors else None), errors
+
+
+def _deep_research_action(
+    session: Mapping[str, Any], session_root: Path | None
+) -> dict[str, Any]:
+    if _artifact_matches(session, "deep_research", status="COMPLETE"):
+        return {"kind": "TRANSITION", "target": "OMISSION_AUDIT"}
+    graph, graph_errors = _load_feature_graph(session_root)
+    if graph is None:
+        return {"kind": "BLOCKED", "target": "DEEP_RESEARCH", "reasons": graph_errors}
+    plan, plan_errors = _load_deep_research_plan(session, session_root, graph)
+    if plan is None:
+        action = _deep_research_plan_action(session, graph)
+        if any(error != "deep-research-plan.json is missing" for error in plan_errors):
+            action = {**action, "kind": "REPAIR_DEEP_RESEARCH_PLAN", "validation_errors": plan_errors}
+        return action
+    registry = session.get("task_registry")
+    tasks = registry if isinstance(registry, Mapping) else {}
+    for planned in plan["tasks"]:
+        task_id = str(planned["task_id"])
+        task = tasks.get(task_id)
+        if not isinstance(task, Mapping):
+            return {
+                "kind": "CREATE_DEEP_RESEARCH_TASK",
+                "event_template": {"kind": "task-created", "task": _copy_json_object(planned, "deep research task")},
+            }
+    workflow = _planned_task_workflow_action(
+        session,
+        session_root,
+        plan["tasks"],
+        task_label="deep research task",
+        accepted_terminal_statuses={"ACCEPTED", "BLOCKED"},
+        blocked_target="OMISSION_AUDIT",
+    )
+    if workflow is not None:
+        return workflow
+    errors = validate_graph(graph, session)
+    graph_items = {
+        str(item.get("owner_task_id"))
+        for item in graph.get("investigation_items", [])
+        if isinstance(item, Mapping) and isinstance(item.get("owner_task_id"), str)
+    }
+    graph_reviews = {
+        str(review.get("task_id"))
+        for review in graph.get("human_review_requests", [])
+        if isinstance(review, Mapping) and isinstance(review.get("task_id"), str)
+    }
+    blocked_tasks = [
+        tasks.get(str(planned["task_id"]))
+        for planned in plan["tasks"]
+        if isinstance(tasks.get(str(planned["task_id"])), Mapping)
+        and tasks[str(planned["task_id"])].get("status") == "BLOCKED"
+    ]
+    for task in blocked_tasks:
+        task_id = str(task["task_id"])
+        if task_id not in graph_items or task_id not in graph_reviews:
+            errors.append(
+                f"blocked deep research task {task_id} requires a graph item and non-blocking human review"
+            )
+    if errors:
+        items = []
+        reviews = []
+        for requirement in plan["requirements"]:
+            feature_id = str(requirement["affected_feature_ids"][0])
+            container = next(
+                (
+                    "CURRENT_FEATURE" if container_name == "current_features" else "NON_CURRENT_FUNCTION"
+                    for container_name in ("current_features", "non_current_functions")
+                    for feature in graph.get(container_name, [])
+                    if isinstance(feature, Mapping) and feature.get("feature_id") == feature_id
+                ),
+                "NON_CURRENT_FUNCTION",
+            )
+            for task_id_value in requirement["task_ids"]:
+                task_id = str(task_id_value)
+                task = tasks.get(task_id)
+                blocked = isinstance(task, Mapping) and task.get("status") == "BLOCKED"
+                item = {
+                    "item_id": f"research-item-{_safe_identity_segment(task_id)}",
+                    "item_type": "deep-research",
+                    "owner_task_id": task_id,
+                    "terminal_classification": "BLOCKED" if blocked else "MAPPED",
+                    "primary_container": container,
+                    "primary_id": feature_id,
+                    "status": "COMPLETE",
+                    "affected_feature_ids": [feature_id],
+                }
+                if blocked:
+                    item["blocked"] = {
+                        "reason_category": "UNREADABLE_OR_CORRUPT_CONTENT",
+                        "affected_paths": list(task.get("primary_scope", [])),
+                        "affected_surfaces": list(task.get("assigned_product_surfaces", [])),
+                        "roles": list(task.get("target_roles", [])),
+                        "domains": [str(task.get("business_domain"))]
+                        if task.get("business_domain")
+                        else [],
+                        "affected_claim_ids": [feature_id],
+                        "evidence_chain_ids": [],
+                        "attempted_static_alternatives": ["one packet correction"],
+                        "supporting_ids": [task_id],
+                        "residual_impact": (
+                            "The bounded investigation did not return a structurally valid packet after its one "
+                            "allowed correction; the affected feature remains conservatively adjudicated."
+                        ),
+                    }
+                    reviews.append(
+                        {
+                            "review_id": f"review-{_safe_identity_segment(task_id)}",
+                            "status": "PENDING",
+                            "blocking": False,
+                            "question": (
+                                f"Review the unresolved evidence scope for {feature_id} after investigation "
+                                f"task {task_id} could not return a valid packet."
+                            ),
+                            "affected_claim_ids": [feature_id],
+                            "task_id": task_id,
+                        }
+                    )
+                items.append(item)
+        return {
+            "kind": "MERGE_DEEP_RESEARCH",
+            "graph_path": "feature-graph.json",
+            "accepted_packet_paths": [
+                f"packets/{task['task_id']}.json"
+                for task in plan["tasks"]
+                if isinstance(tasks.get(str(task["task_id"])), Mapping)
+                and tasks[str(task["task_id"])].get("status") == "ACCEPTED"
+            ],
+            "investigation_item_templates": items,
+            "human_review_request_templates": reviews,
+            "validation_errors": errors,
+            "merge_rules": {
+                "preserve_packet_bytes": True,
+                "canonicalize_new_evidence_once": True,
+                "new_evidence_claim_ids": "Use only the affected feature_id unless an existing graph owner exposes a more specific forward claim.",
+                "feature_forward_link": "Add every new canonical evidence ID to the affected feature evidence_refs.",
+                "do_not_invent_claim_ids": True,
+                "preserve_blocked_low_confidence": True,
+            },
+            "completion_rule": (
+                "Merge accepted research evidence and add every supplied terminal investigation item. Add each "
+                "supplied human review request unchanged; it is non-blocking and does not block omission audit or output."
+            ),
+            "write_rule": GRAPH_WRITE_RULE,
+        }
+    artifact = _new_artifact_record(
+        session,
+        artifact_id=_next_artifact_id(session, "deep-research-complete"),
+        artifact_type="deep_research",
+        status="COMPLETE",
+        artifact_revision=int(session.get("artifact_revision", -1)) + 1,
+        task_dependencies=[str(task["task_id"]) for task in plan["tasks"]],
+        details={"plan_path": "deep-research-plan.json", "graph_digest": _canonical_digest(graph)},
+    )
+    return {"kind": "RECORD_DEEP_RESEARCH_COMPLETE", "artifact_event_template": {"kind": "artifact-recorded", "artifact": artifact}}
+
+
+def _omission_auditor_id(session: Mapping[str, Any]) -> str:
+    session_id = str(session.get("session_id") or "session")
+    return f"omission-auditor-{hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _load_omission_audit_record(
+    session_root: Path | None, name: str
+) -> tuple[dict[str, Any] | None, list[str]]:
+    if session_root is None:
+        return None, ["session_root is required for omission audit"]
+    path = Path(session_root).resolve() / name
+    if not path.is_file():
+        return None, [f"{name} is missing"]
+    try:
+        return load_json(path), []
+    except ContractError as exc:
+        return None, [str(exc)]
+
+
+def _validate_blind_omission_audit(
+    payload: Mapping[str, Any], session: Mapping[str, Any]
+) -> list[str]:
+    expected = {
+        "schema_version", "protocol_version", "session_id", "snapshot_id",
+        "auditor_subagent_id", "audit_pass", "candidate_inventory", "evidence_refs", "conclusion",
+    }
+    errors: list[str] = []
+    if set(payload) != expected:
+        errors.append("blind omission audit fields do not match the executable template")
+    if payload.get("schema_version") != SCHEMA_VERSION or payload.get("protocol_version") != PROTOCOL_VERSION:
+        errors.append("blind omission audit version mismatch")
+    if payload.get("session_id") != session.get("session_id") or payload.get("snapshot_id") != session.get("snapshot_id"):
+        errors.append("blind omission audit identity mismatch")
+    if payload.get("auditor_subagent_id") != _omission_auditor_id(session):
+        errors.append("blind omission audit auditor identity mismatch")
+    primary_agents = {
+        str(task.get("assigned_subagent_id"))
+        for task in (
+            session.get("task_registry", {}).values()
+            if isinstance(session.get("task_registry"), Mapping)
+            else []
+        )
+        if isinstance(task, Mapping)
+    }
+    if payload.get("auditor_subagent_id") in primary_agents:
+        errors.append("omission auditor must not have participated in primary synthesis")
+    if payload.get("audit_pass") != "BLIND_DISCOVERY":
+        errors.append("first omission audit pass must be BLIND_DISCOVERY")
+    for field in ("candidate_inventory", "evidence_refs"):
+        if not isinstance(payload.get(field), list):
+            errors.append(f"blind omission audit {field} must be an array")
+    if not isinstance(payload.get("conclusion"), str) or not payload.get("conclusion"):
+        errors.append("blind omission audit conclusion must be non-empty")
+    return errors
+
+
+def _validate_comparative_omission_audit(
+    payload: Mapping[str, Any], session: Mapping[str, Any], blind: Mapping[str, Any], graph: Mapping[str, Any]
+) -> list[str]:
+    expected = {
+        "schema_version", "protocol_version", "session_id", "snapshot_id",
+        "auditor_subagent_id", "audit_pass", "blind_digest", "graph_digest",
+        "outcome", "findings", "coverage_checks",
+    }
+    errors: list[str] = []
+    if set(payload) != expected:
+        errors.append("comparative omission audit fields do not match the executable template")
+    if payload.get("schema_version") != SCHEMA_VERSION or payload.get("protocol_version") != PROTOCOL_VERSION:
+        errors.append("comparative omission audit version mismatch")
+    if payload.get("session_id") != session.get("session_id") or payload.get("snapshot_id") != session.get("snapshot_id"):
+        errors.append("comparative omission audit identity mismatch")
+    if payload.get("auditor_subagent_id") != blind.get("auditor_subagent_id"):
+        errors.append("both omission audit passes require the same independent auditor")
+    if payload.get("audit_pass") != "COMPARATIVE":
+        errors.append("second omission audit pass must be COMPARATIVE")
+    if payload.get("blind_digest") != _canonical_digest(blind):
+        errors.append("comparative omission audit blind digest mismatch")
+    if payload.get("graph_digest") != _canonical_digest(graph):
+        errors.append("comparative omission audit graph digest mismatch")
+    if payload.get("outcome") not in {"CLEAR", "GAPS_FOUND"}:
+        errors.append("comparative omission audit outcome must be CLEAR or GAPS_FOUND")
+    findings = payload.get("findings")
+    if not isinstance(findings, list) or not all(isinstance(item, Mapping) for item in findings):
+        errors.append("comparative omission audit findings must be an object array")
+        findings = []
+    if payload.get("outcome") == "CLEAR" and findings:
+        errors.append("CLEAR omission audit cannot retain material findings")
+    if payload.get("outcome") == "GAPS_FOUND" and not findings:
+        errors.append("GAPS_FOUND omission audit requires material findings")
+    for index, finding in enumerate(findings):
+        for field in ("finding_id", "affected_phase", "summary"):
+            if not isinstance(finding.get(field), str) or not finding.get(field):
+                errors.append(f"omission finding {index}.{field} must be non-empty")
+        if finding.get("affected_phase") not in PHASES[: PHASES.index("OMISSION_AUDIT")]:
+            errors.append(f"omission finding {index}.affected_phase must reopen an earlier phase")
+    if not isinstance(payload.get("coverage_checks"), Mapping) or not payload.get("coverage_checks"):
+        errors.append("comparative omission audit requires coverage_checks")
+    return errors
+
+
+def _omission_audit_action(
+    session: Mapping[str, Any], session_root: Path | None
+) -> dict[str, Any]:
+    if _artifact_matches(session, "omission_audit", outcome="CLEAR"):
+        return {"kind": "TRANSITION", "target": "FINAL_VALIDATION"}
+    graph, graph_errors = _load_feature_graph(session_root)
+    if graph is None:
+        return {"kind": "BLOCKED", "target": "OMISSION_AUDIT", "reasons": graph_errors}
+    auditor_id = _omission_auditor_id(session)
+    blind, blind_load_errors = _load_omission_audit_record(session_root, "omission-audit-blind.json")
+    if blind is None:
+        return {
+            "kind": "DISPATCH_BLIND_OMISSION_AUDIT",
+            "snapshot_id": session.get("snapshot_id"),
+            "analysis_scope": list(session.get("focus_lock", {}).get("confirmed_scope", [])),
+            "auditor_subagent_id": auditor_id,
+            "output_path": "omission-audit-blind.json",
+            "dispatch_contract": {
+                "sequence": [
+                    "spawn_agent",
+                    "wait only after spawn_agent returns a receiver id",
+                    "persist the returned audit at output_path",
+                ],
+                "failure_rule": (
+                    "If spawn_agent is unavailable or returns no receiver id, record a bounded "
+                    "capability failure; never call wait with an empty receiver list."
+                ),
+            },
+            "subagent_task": {
+                "auditor_subagent_id": auditor_id,
+                "objective": (
+                    "Independently discover product roles, surfaces, registered functions, states, "
+                    "conditions, and omissions from the stable analyzed project snapshot."
+                ),
+                "allowed_inputs": [
+                    "the analyzed project under the confirmed analysis root",
+                    "snapshot identity",
+                    "analysis scope",
+                    "omission-audit contract",
+                    "blind_template",
+                ],
+                "forbidden_inputs": [
+                    "draft feature graph",
+                    "main-Agent conclusions",
+                    "prior feature list",
+                    "sibling or primary investigation packets",
+                ],
+                "output_path": "omission-audit-blind.json",
+                "completion": (
+                    "Fill blind_template candidate_inventory, evidence_refs, and conclusion from static evidence."
+                ),
+            },
+            "blind_template": {
+                "schema_version": SCHEMA_VERSION,
+                "protocol_version": PROTOCOL_VERSION,
+                "session_id": session.get("session_id"),
+                "snapshot_id": session.get("snapshot_id"),
+                "auditor_subagent_id": auditor_id,
+                "audit_pass": "BLIND_DISCOVERY",
+                "candidate_inventory": [],
+                "evidence_refs": [],
+                "conclusion": None,
+            },
+            **({"validation_errors": blind_load_errors} if any(error != "omission-audit-blind.json is missing" for error in blind_load_errors) else {}),
+        }
+    blind_errors = _validate_blind_omission_audit(blind, session)
+    if blind_errors:
+        return {
+            "kind": "CORRECT_BLIND_OMISSION_AUDIT",
+            "output_path": "omission-audit-blind.json",
+            "validation_errors": blind_errors,
+        }
+    comparison, comparison_load_errors = _load_omission_audit_record(
+        session_root, "omission-audit-comparison.json"
+    )
+    if comparison is None:
+        return {
+            "kind": "DISPATCH_COMPARATIVE_OMISSION_AUDIT",
+            "auditor_subagent_id": auditor_id,
+            "blind_path": "omission-audit-blind.json",
+            "graph_path": "feature-graph.json",
+            "output_path": "omission-audit-comparison.json",
+            "dispatch_contract": {
+                "sequence": [
+                    "send_message",
+                    "wait only on the existing auditor receiver id",
+                    "persist the returned comparison at output_path",
+                ],
+                "failure_rule": (
+                    "Resume the same independent auditor identified by auditor_subagent_id; "
+                    "do not replace it with a primary investigator or the main Agent."
+                ),
+            },
+            "subagent_task": {
+                "auditor_subagent_id": auditor_id,
+                "objective": (
+                    "Compare the already completed blind candidate inventory with feature-graph.json "
+                    "and report only material omissions or a CLEAR outcome."
+                ),
+                "allowed_inputs": [
+                    "omission-audit-blind.json",
+                    "feature-graph.json",
+                    "comparison_template",
+                ],
+                "output_path": "omission-audit-comparison.json",
+                "completion": (
+                    "Fill outcome, findings, and coverage_checks without changing the blind artifact or graph."
+                ),
+            },
+            "comparison_template": {
+                "schema_version": SCHEMA_VERSION,
+                "protocol_version": PROTOCOL_VERSION,
+                "session_id": session.get("session_id"),
+                "snapshot_id": session.get("snapshot_id"),
+                "auditor_subagent_id": auditor_id,
+                "audit_pass": "COMPARATIVE",
+                "blind_digest": _canonical_digest(blind),
+                "graph_digest": _canonical_digest(graph),
+                "outcome": None,
+                "findings": [],
+                "coverage_checks": {},
+            },
+            **({"validation_errors": comparison_load_errors} if any(error != "omission-audit-comparison.json is missing" for error in comparison_load_errors) else {}),
+        }
+    comparison_errors = _validate_comparative_omission_audit(comparison, session, blind, graph)
+    if comparison_errors:
+        return {
+            "kind": "CORRECT_COMPARATIVE_OMISSION_AUDIT",
+            "output_path": "omission-audit-comparison.json",
+            "validation_errors": comparison_errors,
+        }
+    if comparison.get("outcome") == "GAPS_FOUND":
+        affected = sorted(
+            {
+                "INITIAL_RECONNAISSANCE",
+                *(str(finding["affected_phase"]) for finding in comparison["findings"]),
+            },
+            key=PHASES.index,
+        )
+        comparison_digest = _canonical_digest(comparison)
+        evidence_paths = sorted(
+            {
+                str(item["path"])
+                for item in blind.get("evidence_refs", [])
+                if isinstance(item, Mapping)
+                and isinstance(item.get("path"), str)
+                and item.get("path")
+                and not _path_in_scopes(str(item["path"]), [".agents/skills/feature-map"])
+            }
+        )
+        return {
+            "kind": "INVALIDATE_OMISSION_GAPS",
+            "findings": _copy_json_object({"items": comparison["findings"]}, "omission findings")["items"],
+            "cause_template": {
+                "kind": "omission-audit-gaps",
+                "decision_ids": [],
+                "task_ids": sorted(
+                    str(task_id)
+                    for task_id, task in (
+                        session.get("task_registry", {}).items()
+                        if isinstance(session.get("task_registry"), Mapping)
+                        else []
+                    )
+                    if isinstance(task, Mapping)
+                    and task.get("task_type") in {
+                        "low-confidence", "conflict", "high-impact-required"
+                    }
+                    and task.get("invalidated") is not True
+                ),
+                "affected_phases": affected,
+                "snapshot_id": session.get("snapshot_id"),
+                "remediation": {
+                    "remediation_id": f"remediation-{comparison_digest[:12]}",
+                    "comparison_digest": comparison_digest,
+                    "blind_digest": _canonical_digest(blind),
+                    "finding_ids": sorted(
+                        str(finding["finding_id"]) for finding in comparison["findings"]
+                    ),
+                    "candidate_ids": sorted(
+                        {
+                            str(candidate_id)
+                            for finding in comparison["findings"]
+                            for candidate_id in finding.get("candidate_ids", [])
+                            if isinstance(candidate_id, str) and candidate_id
+                        }
+                    ),
+                    "evidence_paths": evidence_paths,
+                    "findings": _copy_json_object(
+                        {"items": comparison["findings"]}, "omission findings"
+                    )["items"],
+                },
+            },
+        }
+    artifact = _new_artifact_record(
+        session,
+        artifact_id=_next_artifact_id(session, "omission-audit-clear"),
+        artifact_type="omission_audit",
+        status="ACCEPTED",
+        artifact_revision=int(session.get("artifact_revision", -1)) + 1,
+        details={
+            "outcome": "CLEAR",
+            "auditor_subagent_id": auditor_id,
+            "blind_path": "omission-audit-blind.json",
+            "blind_digest": _canonical_digest(blind),
+            "comparison_path": "omission-audit-comparison.json",
+            "comparison_digest": _canonical_digest(comparison),
+            "graph_digest": _canonical_digest(graph),
+        },
+    )
+    return {
+        "kind": "RECORD_CLEAR_OMISSION_AUDIT",
+        "artifact_event_template": {"kind": "artifact-recorded", "artifact": artifact},
+    }
+
+
+def _snapshot_request_template(session: Mapping[str, Any]) -> dict[str, Any]:
+    focus = session.get("focus_lock")
+    if not isinstance(focus, Mapping):
+        raise ContractError("snapshot action requires focus_lock")
+    request = {
+        "source_kind": focus.get("source_kind"),
+        "project_source": focus.get("project_source"),
+        "analysis_root": focus.get("analysis_root"),
+        "evidence_base": focus.get("evidence_base"),
+        "session_root": focus.get("session_root"),
+        "output_path": focus.get("output_path"),
+        "requested_ref": focus.get("requested_ref"),
+        "exclusions": [],
+    }
+    if focus.get("source_kind") == "git":
+        request["temporary_analysis_root"] = True
+        if isinstance(focus.get("remote_access_check"), Mapping):
+            request["remote_access_check"] = _copy_json_object(
+                focus["remote_access_check"], "remote_access_check"
+            )
+    return request
+
+
+def _snapshot_phase_action(
+    session: Mapping[str, Any], session_root: Path | None
+) -> dict[str, Any]:
+    if session_root is None:
+        return {
+            "kind": "BLOCKED",
+            "target": "SNAPSHOT",
+            "reasons": ["session_root is required to establish snapshot.json"],
+        }
+    root = Path(session_root).resolve()
+    snapshot_path = root / "snapshot.json"
+    if session.get("snapshot_id") is None:
+        if snapshot_path.is_file():
+            return {
+                "kind": "BIND_INITIAL_SNAPSHOT",
+                "snapshot_path": "snapshot.json",
+                "command": "session-resume",
+            }
+        request = _snapshot_request_template(session)
+        action = {
+            "kind": "CAPTURE_INITIAL_SNAPSHOT",
+            "snapshot_path": "snapshot.json",
+            "request_path": "snapshot-request.json",
+            "request_template": request,
+            "command_templates": [
+                {
+                    "command": "snapshot",
+                    "args": {"request": "snapshot-request.json", "output": "snapshot.json"},
+                },
+                {
+                    "command": "session-resume",
+                    "args": {"session_root": str(root), "snapshot": "snapshot.json"},
+                },
+            ],
+        }
+        if request.get("source_kind") == "git":
+            action["required_main_agent_fields"] = ["remote_access_check"]
+        return action
+    if not snapshot_path.is_file():
+        return {
+            "kind": "BLOCKED",
+            "target": "SNAPSHOT",
+            "reasons": ["bound snapshot record is missing from session_root/snapshot.json"],
+        }
+    try:
+        snapshot = load_json(snapshot_path)
+    except ContractError as exc:
+        return {"kind": "REPAIR_INITIAL_SNAPSHOT", "validation_errors": [str(exc)]}
+    if snapshot.get("snapshot_id") != session.get("snapshot_id"):
+        return {
+            "kind": "BLOCKED",
+            "target": "SNAPSHOT",
+            "reasons": ["snapshot.json identity does not match the bound session snapshot"],
+        }
+    if _artifact_matches(session, "snapshot", status="STABLE"):
+        return {"kind": "TRANSITION", "target": "GOVERNANCE"}
+    artifact = _new_artifact_record(
+        session,
+        artifact_id=_next_artifact_id(session, "initial-snapshot"),
+        artifact_type="snapshot",
+        status="STABLE",
+        artifact_revision=int(session.get("artifact_revision", -1)) + 1,
+        details={
+            "snapshot_path": "snapshot.json",
+            "manifest_digest": snapshot.get("manifest_digest"),
+            "stable": snapshot.get("stable_at_start") is True,
+        },
+    )
+    return {
+        "kind": "RECORD_INITIAL_SNAPSHOT",
+        "snapshot_path": "snapshot.json",
+        "artifact_event_template": {"kind": "artifact-recorded", "artifact": artifact},
+    }
+
+
+def _inventory_phase_action(
+    session: Mapping[str, Any], session_root: Path | None
+) -> dict[str, Any]:
+    if session_root is None:
+        return {
+            "kind": "BLOCKED",
+            "target": "INVENTORY",
+            "reasons": ["session_root is required to build inventory.json"],
+        }
+    root = Path(session_root).resolve()
+    snapshot_path = root / "snapshot.json"
+    inventory_path = root / "inventory.json"
+    if not snapshot_path.is_file():
+        return {
+            "kind": "BLOCKED",
+            "target": "INVENTORY",
+            "reasons": ["snapshot.json is required before inventory"],
+        }
+    try:
+        snapshot = load_json(snapshot_path)
+    except ContractError as exc:
+        return {"kind": "REPAIR_INITIAL_SNAPSHOT", "validation_errors": [str(exc)]}
+    if not inventory_path.is_file():
+        return {
+            "kind": "BUILD_INVENTORY",
+            "snapshot_path": "snapshot.json",
+            "analysis_root": snapshot.get("analysis_root"),
+            "output_path": "inventory.json",
+            "command": "inventory",
+            "command_args": {
+                "analysis_root": snapshot.get("analysis_root"),
+                "snapshot": "snapshot.json",
+                "output": "inventory.json",
+            },
+        }
+    try:
+        inventory = load_json(inventory_path)
+        expected = build_inventory(Path(str(snapshot.get("analysis_root"))), snapshot)
+    except (ContractError, PrerequisiteError, SnapshotDriftError) as exc:
+        return {"kind": "REBUILD_INVENTORY", "validation_errors": [str(exc)]}
+    if inventory != expected:
+        return {
+            "kind": "REBUILD_INVENTORY",
+            "validation_errors": ["inventory.json differs from the current deterministic inventory"],
+        }
+    if _artifact_matches(session, "inventory", status="VALID"):
+        return {"kind": "TRANSITION", "target": "INITIAL_RECONNAISSANCE"}
+    artifact = _new_artifact_record(
+        session,
+        artifact_id=_next_artifact_id(session, "inventory"),
+        artifact_type="inventory",
+        status="VALID",
+        artifact_revision=int(session.get("artifact_revision", -1)) + 1,
+        details={
+            "inventory_path": "inventory.json",
+            "inventory_digest": _canonical_digest(inventory),
+            "file_count": inventory.get("file_count"),
+            "manifest_digest": inventory.get("manifest_digest"),
+            "discovered_surface_ids": [],
+            "discovery_evidence_refs": [],
+            "digest": _canonical_digest(
+                {"discovered_surface_ids": [], "discovery_evidence_refs": []}
+            ),
+            "invalidated": False,
+        },
+    )
+    return {
+        "kind": "RECORD_INVENTORY",
+        "inventory_path": "inventory.json",
+        "artifact_event_template": {"kind": "artifact-recorded", "artifact": artifact},
+    }
+
+
+def _final_validation_action(
+    session: Mapping[str, Any], session_root: Path | None
+) -> dict[str, Any]:
+    if session_root is None:
+        return {
+            "kind": "BLOCKED",
+            "target": "FINAL_VALIDATION",
+            "reasons": ["session_root is required for final validation"],
+        }
+    root = Path(session_root).resolve()
+    snapshot_path = root / "snapshot.json"
+    graph_path = root / "feature-graph.json"
+    missing = [path.name for path in (snapshot_path, graph_path) if not path.is_file()]
+    if missing:
+        return {
+            "kind": "BLOCKED",
+            "target": "FINAL_VALIDATION",
+            "reasons": ["missing final-validation artifact: " + ", ".join(missing)],
+        }
+    try:
+        snapshot = load_json(snapshot_path)
+        graph = load_json(graph_path)
+    except ContractError as exc:
+        return {"kind": "CORRECT_FINAL_ARTIFACTS", "validation_errors": [str(exc)]}
+    if snapshot.get("snapshot_id") != session.get("snapshot_id"):
+        return {
+            "kind": "SNAPSHOT_DRIFT",
+            "validation_errors": ["snapshot.json identity does not match the active session"],
+        }
+    try:
+        stability_errors = verify_stable_snapshot(
+            snapshot, Path(str(snapshot.get("analysis_root")))
+        )
+    except (ContractError, PrerequisiteError) as exc:
+        stability_errors = [str(exc)]
+    if stability_errors:
+        return {
+            "kind": "SNAPSHOT_DRIFT",
+            "validation_errors": stability_errors,
+            "disposition": "start a new snapshot-bound session; do not publish stale findings",
+        }
+    graph_errors = validate_graph(graph, session)
+    if graph_errors:
+        return {
+            "kind": "CORRECT_FINAL_FEATURE_GRAPH",
+            "graph_path": "feature-graph.json",
+            "validation_errors": graph_errors,
+            "item_templates": _feature_graph_item_templates(session),
+        }
+    digest = _canonical_digest(graph)
+    if _artifact_matches(session, "feature_graph", status="VALID"):
+        return {"kind": "TRANSITION", "target": "RENDER"}
+    artifact_revision = int(session.get("artifact_revision", -1)) + 1
+    artifact = _new_artifact_record(
+        session,
+        artifact_id=f"final-feature-graph-{artifact_revision}",
+        artifact_type="feature_graph",
+        status="VALID",
+        artifact_revision=artifact_revision,
+        task_dependencies=sorted(
+            str(task_id)
+            for task_id, task in (
+                session.get("task_registry", {}).items()
+                if isinstance(session.get("task_registry"), Mapping)
+                else []
+            )
+            if isinstance(task, Mapping)
+            and task.get("status") == "ACCEPTED"
+            and task.get("invalidated") is not True
+        ),
+        role_dependencies=sorted(
+            str(role.get("role_id"))
+            for role in graph.get("roles", [])
+            if isinstance(role, Mapping) and isinstance(role.get("role_id"), str)
+        ),
+        details={
+            "graph_path": "feature-graph.json",
+            "graph_digest": digest,
+            "graph_artifact_revision": graph.get("metadata", {}).get("artifact_revision"),
+            "final_snapshot_path": "snapshot.json",
+            "snapshot_stable": True,
+        },
+    )
+    return {
+        "kind": "RECORD_FINAL_VALID_FEATURE_GRAPH",
+        "graph_path": "feature-graph.json",
+        "snapshot_path": "snapshot.json",
+        "artifact_event_template": {"kind": "artifact-recorded", "artifact": artifact},
+    }
+
+
+def _render_phase_action(
+    session: Mapping[str, Any], session_root: Path | None
+) -> dict[str, Any]:
+    if session_root is None:
+        return {
+            "kind": "BLOCKED",
+            "target": "RENDER",
+            "reasons": ["session_root is required for render, lint, and publish"],
+        }
+    root = Path(session_root).resolve()
+    draft_path = root / "draft.md"
+    paths = {
+        "snapshot_path": "snapshot.json",
+        "graph_path": "feature-graph.json",
+        "draft_path": "draft.md",
+    }
+    if _artifact_matches(session, "linted_output", status="PUBLISHED_ATOMIC"):
+        return {"kind": "TRANSITION", "target": "COMPLETE"}
+    if not draft_path.is_file():
+        return {
+            "kind": "RENDER_DRAFT",
+            "command": "render",
+            "command_args": {
+                "session_root": str(root),
+                "snapshot": paths["snapshot_path"],
+                "graph": paths["graph_path"],
+                "draft": paths["draft_path"],
+            },
+            **paths,
+        }
+    try:
+        snapshot = load_json(root / paths["snapshot_path"])
+        graph = load_json(root / paths["graph_path"])
+    except ContractError as exc:
+        return {"kind": "CORRECT_RENDER_INPUT", "validation_errors": [str(exc)], **paths}
+    linted = _linted_artifact(session, snapshot, graph, draft_path)
+    if linted is None:
+        return {
+            "kind": "LINT_DRAFT",
+            "command": "lint",
+            "command_args": {
+                "session_root": str(root),
+                "snapshot": paths["snapshot_path"],
+                "graph": paths["graph_path"],
+                "markdown": paths["draft_path"],
+            },
+            **paths,
+        }
+    return {
+        "kind": "PUBLISH_MARKDOWN",
+        "command": "render",
+        "publish": True,
+        "command_args": {
+            "session_root": str(root),
+            "snapshot": paths["snapshot_path"],
+            "graph": paths["graph_path"],
+            "draft": paths["draft_path"],
+            "publish": True,
+        },
+        **paths,
+    }
+
+
+def next_action(
+    session: Mapping[str, Any], session_root: Path | None = None
+) -> dict[str, Any]:
     pending = session.get("pending_question")
     if isinstance(pending, Mapping):
         pending_key = pending.get("decision_key")
@@ -1585,6 +4070,177 @@ def next_action(session: Mapping[str, Any]) -> dict[str, Any]:
     current = session.get("current_phase")
     if current not in PHASES or current == "COMPLETE":
         return {"kind": "NONE", "reason": "session is complete or invalid"}
+    if current == "SNAPSHOT":
+        return _snapshot_phase_action(session, session_root)
+    if current == "INVENTORY":
+        return _inventory_phase_action(session, session_root)
+    if current == "INITIAL_RECONNAISSANCE" and not _artifact_matches(
+        session, "reconnaissance", status="ACCEPTED"
+    ):
+        remediation = _omission_remediation_context(session, session_root)
+        remediation_event = (
+            _omission_remediation_task_event(session, remediation)
+            if isinstance(remediation, Mapping)
+            else None
+        )
+        remediation_task_id = (
+            str(remediation_event["task"]["task_id"])
+            if isinstance(remediation_event, Mapping)
+            else None
+        )
+        registry = session.get("task_registry")
+        task = (
+            registry.get(remediation_task_id)
+            if remediation_task_id is not None and isinstance(registry, Mapping)
+            else _reconnaissance_task(session)
+        )
+        if task is None:
+            if remediation_event is not None:
+                return {
+                    "kind": "CREATE_OMISSION_REMEDIATION_TASK",
+                    "event_template": remediation_event,
+                }
+            return {
+                "kind": "CREATE_RECONNAISSANCE_TASK",
+                "event_template": _reconnaissance_task_event(session),
+            }
+        task_id = str(task.get("task_id"))
+        status = task.get("status")
+        if status == "PLANNED":
+            return {
+                "kind": "TRANSITION_TASK",
+                "task_id": task_id,
+                "to": "READY",
+                "event_template": {
+                    "kind": "task-transitioned",
+                    "task_id": task_id,
+                    "to": "READY",
+                },
+            }
+        if status == "READY":
+            return {
+                "kind": "TRANSITION_TASK",
+                "task_id": task_id,
+                "to": "RUNNING",
+                "event_template": {
+                    "kind": "task-transitioned",
+                    "task_id": task_id,
+                    "to": "RUNNING",
+                },
+            }
+        if status == "RUNNING":
+            packet_path = f"packets/{task_id}.json"
+            if session_root is not None and (Path(session_root).resolve() / packet_path).is_file():
+                return {
+                    "kind": "SUBMIT_EXISTING_PACKET",
+                    "task_id": task_id,
+                    "packet_path": packet_path,
+                    "event_template": {
+                        "kind": "task-transitioned",
+                        "task_id": task_id,
+                        "to": "SUBMITTED",
+                    },
+                }
+            return {
+                "kind": "DISPATCH_SUBAGENT_AND_SUBMIT",
+                "task_id": task_id,
+                "packet_path": packet_path,
+                "task": _copy_json_object(task, "task"),
+                "packet_template": _reconnaissance_packet_template(session, task),
+                "packet_item_templates": _reconnaissance_packet_item_templates(session, task),
+                "commands_observed_rule": OBSERVED_COMMAND_RULE,
+                "submission_event_template": {
+                    "kind": "task-transitioned",
+                    "task_id": task_id,
+                    "to": "SUBMITTED",
+                },
+            }
+        if status == "SUBMITTED":
+            return {
+                "kind": "VALIDATE_PACKET",
+                "task_id": task_id,
+                "packet_path": f"packets/{task_id}.json",
+            }
+        if status == "CORRECTION_REQUESTED":
+            return {
+                "kind": "CORRECT_AND_VALIDATE_PACKET",
+                "task_id": task_id,
+                "packet_path": f"packets/{task_id}.json",
+                "task": _copy_json_object(task, "task"),
+                "packet_template": _reconnaissance_packet_template(session, task),
+                "packet_item_templates": _reconnaissance_packet_item_templates(session, task),
+                "commands_observed_rule": OBSERVED_COMMAND_RULE,
+                "validation_errors": list(task.get("last_packet_errors", [])),
+                "correction_count": task.get("correction_count"),
+                "correction_allowed_fields": list(task.get("correction_allowed_fields", [])),
+                "rejected_packet_path": task.get("rejected_packet_path"),
+                "preservation_rule": "Change only correction_allowed_fields; preserve every other rejected packet field exactly.",
+            }
+        if status == "ACCEPTED":
+            remediation_details = (
+                {
+                    "remediation_id": remediation.get("remediation_id"),
+                    "comparison_digest": remediation.get("comparison_digest"),
+                    "blind_digest": remediation.get("blind_digest"),
+                    "finding_ids": list(remediation.get("finding_ids", [])),
+                }
+                if isinstance(remediation, Mapping)
+                else {}
+            )
+            artifact_base_id = (
+                f"reconnaissance-{task_id}"
+                if task.get("task_type") == "omission-remediation"
+                else "initial-reconnaissance"
+            )
+            artifact = _new_artifact_record(
+                session,
+                artifact_id=_next_artifact_id(session, artifact_base_id),
+                artifact_type="reconnaissance",
+                status="ACCEPTED",
+                artifact_revision=int(session.get("artifact_revision", -1)) + 1,
+                task_dependencies=[task_id],
+                details={
+                    "packet_id": task.get("accepted_packet_id"),
+                    "packet_digest": task.get("accepted_packet_digest"),
+                    "packet_path": f"packets/{task_id}.json",
+                    **remediation_details,
+                },
+            )
+            return {
+                "kind": "RECORD_RECONNAISSANCE_ARTIFACT",
+                "event_template": {"kind": "artifact-recorded", "artifact": artifact},
+            }
+        if status == "BLOCKED":
+            return {"kind": "BLOCKED", "target": "PRODUCT_MODEL", "reasons": ["reconnaissance task is blocked"]}
+    if current == "PRODUCT_MODEL" and not _artifact_matches(
+        session, "product_model", status="ACCEPTED"
+    ):
+        return _product_model_action(session)
+    if current == "INVESTIGATION_PLANNING":
+        plan, errors = _load_investigation_plan(session, session_root)
+        if plan is None:
+            action = _investigation_plan_action(session)
+            if any(error != "investigation-plan.json is missing" for error in errors):
+                action = {
+                    **action,
+                    "kind": "REPAIR_INVESTIGATION_PLAN",
+                    "validation_errors": errors,
+                }
+            return action
+    if current == "DOMAIN_INVESTIGATION":
+        return _domain_investigation_action(session, session_root)
+    if current == "NORMALIZATION":
+        return _feature_graph_action(session, session_root)
+    if current == "EVIDENCE_ADJUDICATION":
+        return _feature_graph_adjudication_action(session, session_root)
+    if current == "DEEP_RESEARCH":
+        return _deep_research_action(session, session_root)
+    if current == "OMISSION_AUDIT":
+        return _omission_audit_action(session, session_root)
+    if current == "FINAL_VALIDATION":
+        return _final_validation_action(session, session_root)
+    if current == "RENDER":
+        return _render_phase_action(session, session_root)
     target = PHASES[PHASES.index(str(current)) + 1]
     errors = allowed_transition(session, target)
     if errors:
@@ -1622,6 +4278,9 @@ def invalidate_dependents(
     affected_tasks: list[str] = []
     artifacts = session.get("artifact_registry")
     if isinstance(artifacts, Mapping):
+        earliest_affected = (
+            min(affected_phases, key=PHASES.index) if affected_phases else None
+        )
         for artifact_id, artifact in artifacts.items():
             if not isinstance(artifact, MutableMapping) or artifact.get("status") == "INVALIDATED":
                 continue
@@ -1630,6 +4289,12 @@ def invalidate_dependents(
             matched = matched or bool(role_ids.intersection(artifact.get("role_dependencies", [])))
             matched = matched or (
                 snapshot_id is not None and artifact.get("snapshot_id") not in {None, snapshot_id}
+            )
+            producing_phase = artifact.get("producing_phase")
+            matched = matched or (
+                earliest_affected is not None
+                and producing_phase in PHASES
+                and PHASES.index(str(producing_phase)) >= PHASES.index(earliest_affected)
             )
             if matched:
                 artifact["status"] = "INVALIDATED"
@@ -1780,12 +4445,26 @@ def resume_session(session_root: Path, snapshot: Mapping[str, Any]) -> dict[str,
             focus["snapshot_identity"] = snapshot_id
             focus["snapshot_stable"] = snapshot.get("stable_at_start", True)
         _touch_session(candidate)
+    canonical_snapshot_fields = {
+        "schema_version",
+        "protocol_version",
+        "snapshot_id",
+        "kind",
+        "analysis_root",
+        "session_root",
+        "output_path",
+        "manifest_digest",
+        "stable_at_start",
+    }
+    if canonical_snapshot_fields.issubset(snapshot):
+        atomic_write_json(root / "snapshot.json", snapshot)
     append_checkpoint(root, candidate)
     save_session(root, candidate)
     return candidate
 
 
 DEFAULT_EXCLUSIONS = (
+    ".agents",
     ".git",
     ".cache",
     ".mypy_cache",
@@ -2961,6 +5640,7 @@ def _validate_feature(payload: Any) -> list[str]:
         "contrary_evidence_refs",
         "coverage_refs",
         "unknowns",
+        "material_conflicts",
     ):
         error = _type_error(payload, field, list)
         if error:
@@ -3020,6 +5700,55 @@ def _validate_feature(payload: Any) -> list[str]:
             errors.append(f"{prefix}.evidence_refs: expected array")
     errors.extend(_array_item_type_errors(payload, "interactions", Mapping))
     errors.extend(_array_item_type_errors(payload, "evidence_groups", Mapping))
+    errors.extend(_array_item_type_errors(payload, "material_conflicts", Mapping))
+    conflicts = payload.get("material_conflicts")
+    if isinstance(conflicts, list):
+        conflict_ids: set[str] = set()
+        for index, conflict in enumerate(conflicts):
+            if not isinstance(conflict, Mapping):
+                continue
+            prefix = f"material_conflicts[{index}]"
+            conflict_id = conflict.get("conflict_id")
+            if not isinstance(conflict_id, str) or not conflict_id:
+                errors.append(f"{prefix}.conflict_id: expected non-empty string")
+            elif conflict_id in conflict_ids:
+                errors.append(f"{prefix}.conflict_id: duplicate")
+            else:
+                conflict_ids.add(conflict_id)
+            if not isinstance(conflict.get("comparable_claim"), str) or not conflict.get("comparable_claim"):
+                errors.append(f"{prefix}.comparable_claim: expected non-empty string")
+            if conflict.get("material") is not True:
+                errors.append(f"{prefix}.material: material_conflicts contains only material conflicts")
+            refs = conflict.get("evidence_refs")
+            if not isinstance(refs, list) or not refs or not all(
+                isinstance(item, str) and item for item in refs
+            ) or len(refs) != len(set(refs or [])):
+                errors.append(f"{prefix}.evidence_refs: expected unique non-empty string array")
+    assessment = payload.get("high_impact_assessment")
+    if not isinstance(assessment, Mapping):
+        errors.append("high_impact_assessment: expected object")
+    else:
+        required = {
+            "is_high_impact", "risk_categories", "second_investigation_required", "rationale"
+        }
+        if set(assessment) != required:
+            errors.append("high_impact_assessment: fields do not match the executable contract")
+        is_high = assessment.get("is_high_impact")
+        second = assessment.get("second_investigation_required")
+        risks = assessment.get("risk_categories")
+        rationale = assessment.get("rationale")
+        if not isinstance(is_high, bool) or not isinstance(second, bool):
+            errors.append("high_impact_assessment: decision flags must be boolean")
+        if not isinstance(risks, list) or not all(
+            isinstance(item, str) and item in HIGH_IMPACT_RISK_CATEGORIES for item in risks
+        ) or len(risks) != len(set(risks or [])):
+            errors.append("high_impact_assessment.risk_categories: expected unique canonical risks")
+        elif (is_high is True) != bool(risks):
+            errors.append("high_impact_assessment: high-impact decision and risks are inconsistent")
+        if second is True and is_high is not True:
+            errors.append("high_impact_assessment: second investigation requires high impact")
+        if not isinstance(rationale, str) or not rationale:
+            errors.append("high_impact_assessment.rationale: expected non-empty string")
     structured_fields = {
         "inputs": (
             ("input_id", str),
@@ -4111,6 +6840,142 @@ def validate_packet(payload: Mapping[str, Any], session: Mapping[str, Any]) -> l
     if isinstance(discovered_ids, list) and discovered_ids and not discovery_refs:
         errors.append("discovery_evidence_refs: discovered surfaces require evidence")
 
+    role_ids: set[str] = set()
+    role_capabilities: dict[str, set[str]] = {}
+    roles = payload.get("roles")
+    if isinstance(roles, list):
+        expected_role_fields = {"role_id", "capabilities", "evidence_refs"}
+        for index, role in enumerate(roles):
+            prefix = f"roles[{index}]"
+            if not isinstance(role, Mapping):
+                errors.append(f"{prefix}: expected object")
+                continue
+            if set(role) != expected_role_fields:
+                errors.append(f"{prefix}: fields do not match the executable role template")
+            role_id = role.get("role_id")
+            if not isinstance(role_id, str) or not role_id:
+                errors.append(f"{prefix}.role_id: expected non-empty string")
+                continue
+            if role_id in role_ids:
+                errors.append(f"{prefix}.role_id: duplicate")
+            role_ids.add(role_id)
+            capabilities = role.get("capabilities")
+            if not isinstance(capabilities, list) or not all(
+                isinstance(item, str) and item for item in capabilities
+            ) or len(capabilities) != len(set(capabilities or [])):
+                errors.append(f"{prefix}.capabilities: expected unique string array")
+                capabilities = []
+            role_capabilities[role_id] = set(capabilities)
+            evidence_refs = role.get("evidence_refs")
+            if not isinstance(evidence_refs, list) or not evidence_refs or not all(
+                isinstance(item, str) and item in packet_evidence_ids for item in evidence_refs
+            ) or len(evidence_refs) != len(set(evidence_refs or [])):
+                errors.append(f"{prefix}.evidence_refs: expected unique known packet evidence")
+
+    candidate_ids: set[str] = set()
+    candidate_roles: dict[str, set[str]] = {}
+    surface_owner: dict[str, str] = {}
+    candidates = payload.get("candidate_functions")
+    if isinstance(candidates, list):
+        expected_candidate_fields = {
+            "function_id", "name", "domain", "surface_ids", "roles", "state",
+            "production_reachability", "evidence_refs"
+        }
+        for index, candidate in enumerate(candidates):
+            prefix = f"candidate_functions[{index}]"
+            if not isinstance(candidate, Mapping):
+                errors.append(f"{prefix}: expected object")
+                continue
+            if set(candidate) != expected_candidate_fields:
+                errors.append(f"{prefix}: fields do not match the executable candidate template")
+            function_id = candidate.get("function_id")
+            if not isinstance(function_id, str) or not function_id:
+                errors.append(f"{prefix}.function_id: expected non-empty string")
+                continue
+            if function_id in candidate_ids:
+                errors.append(f"{prefix}.function_id: duplicate")
+            candidate_ids.add(function_id)
+            for field in ("name", "domain", "state"):
+                if not isinstance(candidate.get(field), str) or not candidate.get(field):
+                    errors.append(f"{prefix}.{field}: expected non-empty string")
+            if candidate.get("production_reachability") not in {
+                "REACHABLE", "UNREACHABLE", "UNKNOWN"
+            }:
+                errors.append(
+                    f"{prefix}.production_reachability: expected REACHABLE, UNREACHABLE, or UNKNOWN"
+                )
+            surface_refs = candidate.get("surface_ids")
+            if not isinstance(surface_refs, list) or not all(
+                isinstance(item, str) and item for item in surface_refs
+            ) or len(surface_refs) != len(set(surface_refs or [])):
+                errors.append(f"{prefix}.surface_ids: expected unique string array")
+                surface_refs = []
+            for surface_id in surface_refs:
+                if surface_id not in set(discovered_ids or []):
+                    errors.append(f"{prefix}.surface_ids: unknown discovered surface {surface_id!r}")
+                previous = surface_owner.get(surface_id)
+                if previous is not None and previous != function_id:
+                    errors.append(
+                        f"{prefix}.surface_ids: surface {surface_id!r} is shared with {previous!r}; "
+                        "use granular observable-entry surface IDs"
+                    )
+                else:
+                    surface_owner[surface_id] = function_id
+            function_roles = candidate.get("roles")
+            if not isinstance(function_roles, list) or not all(
+                isinstance(item, str) and item for item in function_roles
+            ) or len(function_roles) != len(set(function_roles or [])):
+                errors.append(f"{prefix}.roles: expected unique string array")
+                function_roles = []
+            candidate_roles[function_id] = set(function_roles)
+            for role_id in function_roles:
+                if role_id not in role_ids:
+                    errors.append(f"{prefix}.roles: unknown packet role {role_id!r}")
+            evidence_refs = candidate.get("evidence_refs")
+            if not isinstance(evidence_refs, list) or not evidence_refs or not all(
+                isinstance(item, str) and item in packet_evidence_ids for item in evidence_refs
+            ) or len(evidence_refs) != len(set(evidence_refs or [])):
+                errors.append(f"{prefix}.evidence_refs: expected unique known packet evidence")
+
+    for role_id, capabilities in role_capabilities.items():
+        expected = {
+            function_id
+            for function_id, assigned_roles in candidate_roles.items()
+            if role_id in assigned_roles
+        }
+        if not capabilities.issubset(candidate_ids):
+            errors.append(f"roles[{role_id}].capabilities: unknown candidate function")
+        if capabilities != expected:
+            errors.append(
+                f"roles[{role_id}].capabilities: does not match candidate function role assignments"
+            )
+
+    isolated_capabilities = payload.get("isolated_capabilities")
+    if isinstance(isolated_capabilities, list):
+        expected_isolated_fields = {"capability", "state", "evidence_refs"}
+        seen_capabilities: set[str] = set()
+        for index, isolated in enumerate(isolated_capabilities):
+            prefix = f"isolated_capabilities[{index}]"
+            if not isinstance(isolated, Mapping):
+                errors.append(f"{prefix}: expected object")
+                continue
+            if set(isolated) != expected_isolated_fields:
+                errors.append(f"{prefix}: fields do not match the executable isolated template")
+            capability = isolated.get("capability")
+            if not isinstance(capability, str) or not capability:
+                errors.append(f"{prefix}.capability: expected non-empty string")
+            elif capability in seen_capabilities:
+                errors.append(f"{prefix}.capability: duplicate")
+            else:
+                seen_capabilities.add(capability)
+            if not isinstance(isolated.get("state"), str) or not isolated.get("state"):
+                errors.append(f"{prefix}.state: expected non-empty string")
+            evidence_refs = isolated.get("evidence_refs")
+            if not isinstance(evidence_refs, list) or not evidence_refs or not all(
+                isinstance(item, str) and item in packet_evidence_ids for item in evidence_refs
+            ) or len(evidence_refs) != len(set(evidence_refs or [])):
+                errors.append(f"{prefix}.evidence_refs: expected unique known packet evidence")
+
     permissions = payload.get("permissions")
     task_permissions = task.get("permissions") if isinstance(task, Mapping) else None
     if isinstance(permissions, list):
@@ -4223,6 +7088,240 @@ def validate_packet(payload: Mapping[str, Any], session: Mapping[str, Any]) -> l
             if not isinstance(observation, Mapping) or observation.get("referral_id") not in referral_ids:
                 errors.append(f"boundary_observations[{index}]: boundary observation requires a referral")
     return errors
+
+
+def _graph_forward_claims(
+    payload: Mapping[str, Any], session: Mapping[str, Any]
+) -> dict[str, set[str]]:
+    """Return the canonical evidence reverse index implied by graph forward links."""
+    claims_by_evidence: dict[str, set[str]] = {}
+
+    def bind(claim_id: Any, evidence_refs: Any) -> None:
+        if not isinstance(claim_id, str) or not claim_id or not isinstance(evidence_refs, list):
+            return
+        for evidence_id in evidence_refs:
+            if isinstance(evidence_id, str) and evidence_id:
+                claims_by_evidence.setdefault(evidence_id, set()).add(claim_id)
+
+    for role in payload.get("roles", []):
+        if isinstance(role, Mapping):
+            bind(f"role:{role.get('role_id')}", role.get("evidence_refs"))
+    for container in ("current_features", "non_current_functions"):
+        for feature in payload.get(container, []):
+            if not isinstance(feature, Mapping):
+                continue
+            feature_id = feature.get("feature_id")
+            if not isinstance(feature_id, str) or not feature_id:
+                continue
+            bind(feature_id, feature.get("evidence_refs"))
+            reachability = feature.get("production_reachability")
+            if isinstance(reachability, Mapping):
+                bind(f"{feature_id}:reachability", reachability.get("evidence_refs"))
+            bind(f"{feature_id}:contrary", feature.get("contrary_evidence_refs"))
+            for stage in feature.get("chain_coverage", []):
+                if isinstance(stage, Mapping):
+                    bind(
+                        f"{feature_id}:chain:{stage.get('stage')}",
+                        stage.get("evidence_refs"),
+                    )
+            for group in feature.get("evidence_groups", []):
+                if not isinstance(group, Mapping):
+                    continue
+                for claim_id in group.get("claim_ids", []):
+                    bind(claim_id, group.get("evidence_refs"))
+            for interaction in feature.get("interactions", []):
+                if isinstance(interaction, Mapping):
+                    bind(
+                        f"{feature_id}:interaction:{interaction.get('interaction_id')}",
+                        interaction.get("evidence_refs"),
+                    )
+            for index, condition in enumerate(feature.get("availability_conditions", [])):
+                if isinstance(condition, Mapping):
+                    bind(
+                        f"{feature_id}:availability:{index}",
+                        condition.get("evidence_refs"),
+                    )
+            for field, id_field, segment in (
+                ("inputs", "input_id", "input"),
+                ("dependencies", "dependency_id", "dependency"),
+                ("non_functional_characteristics", "characteristic_id", "nfr"),
+            ):
+                for record in feature.get(field, []):
+                    if isinstance(record, Mapping):
+                        bind(
+                            f"{feature_id}:{segment}:{record.get(id_field)}",
+                            record.get("evidence_refs"),
+                        )
+    for isolated in payload.get("isolated_evidence", []):
+        if not isinstance(isolated, Mapping):
+            continue
+        isolated_id = isolated.get("feature_id", isolated.get("item_id"))
+        claim_id = f"isolated:{isolated_id}"
+        bind(claim_id, isolated.get("evidence_refs"))
+        reachability = isolated.get("production_reachability_search")
+        if isinstance(reachability, Mapping):
+            bind(claim_id, reachability.get("evidence_refs"))
+    coverage = payload.get("coverage")
+    if isinstance(coverage, Mapping):
+        accepted_packets = {
+            packet.get("packet_id"): packet
+            for packet in payload.get("accepted_packets", [])
+            if isinstance(packet, Mapping) and isinstance(packet.get("packet_id"), str)
+        }
+        artifact_registry = session.get("artifact_registry")
+        for source in coverage.get("discovery_source_refs", []):
+            if not isinstance(source, Mapping):
+                continue
+            source_record: Mapping[str, Any] | None = None
+            if source.get("source_type") == "ACCEPTED_PACKET":
+                candidate = accepted_packets.get(source.get("source_id"))
+                source_record = candidate if isinstance(candidate, Mapping) else None
+            elif source.get("source_type") == "SESSION_INVENTORY" and isinstance(
+                artifact_registry, Mapping
+            ):
+                candidate = artifact_registry.get(source.get("source_id"))
+                source_record = candidate if isinstance(candidate, Mapping) else None
+            discovered = (
+                source_record.get("discovered_surface_ids", [])
+                if isinstance(source_record, Mapping)
+                else []
+            )
+            for surface_id in discovered:
+                bind(f"surface-discovery:{surface_id}", source.get("evidence_refs"))
+    return claims_by_evidence
+
+
+def repair_graph_mechanics(
+    payload: MutableMapping[str, Any], session: MutableMapping[str, Any]
+) -> list[str]:
+    """Repair only graph fields that are uniquely derivable from existing semantic records."""
+    changes: list[str] = []
+    items = [
+        item
+        for item in payload.get("investigation_items", [])
+        if isinstance(item, Mapping)
+    ]
+    item_ids = {
+        str(item["item_id"])
+        for item in items
+        if isinstance(item.get("item_id"), str) and item.get("item_id")
+    }
+    task_registry = session.get("task_registry")
+    if isinstance(task_registry, MutableMapping):
+        for item in items:
+            item_id = item.get("item_id")
+            owner_id = item.get("owner_task_id")
+            owner = task_registry.get(owner_id) if isinstance(owner_id, str) else None
+            if (
+                isinstance(item_id, str)
+                and item_id
+                and isinstance(owner, MutableMapping)
+                and owner.get("invalidated") is not True
+            ):
+                assigned = owner.get("assigned_investigation_item_ids")
+                if isinstance(assigned, list) and item_id not in assigned:
+                    assigned.append(item_id)
+                    changes.append(f"task:{owner_id}:assigned:{item_id}")
+
+    container_names = {
+        "current_features": "CURRENT_FEATURE",
+        "non_current_functions": "NON_CURRENT_FUNCTION",
+    }
+    for container, primary_container in container_names.items():
+        for feature in payload.get(container, []):
+            if not isinstance(feature, MutableMapping):
+                continue
+            refs = feature.get("coverage_refs")
+            if not isinstance(refs, list) or all(ref in item_ids for ref in refs):
+                continue
+            feature_id = feature.get("feature_id")
+            matching = sorted(
+                str(item["item_id"])
+                for item in items
+                if item.get("primary_container") == primary_container
+                and item.get("primary_id") == feature_id
+                and isinstance(item.get("item_id"), str)
+            )
+            if matching:
+                feature["coverage_refs"] = matching
+                changes.append(f"{container}:{feature_id}:coverage_refs")
+
+    claims_by_evidence = _graph_forward_claims(payload, session)
+    for reference in payload.get("canonical_evidence", []):
+        if not isinstance(reference, MutableMapping):
+            continue
+        evidence_id = reference.get("evidence_id")
+        expected = sorted(claims_by_evidence.get(str(evidence_id), set()))
+        if reference.get("claim_ids") != expected:
+            reference["claim_ids"] = expected
+            changes.append(f"canonical_evidence:{evidence_id}:claim_ids")
+
+    coverage = payload.get("coverage")
+    if isinstance(coverage, MutableMapping):
+        expected_primary = {
+            "current": len(payload.get("current_features", [])),
+            "non_current": len(payload.get("non_current_functions", [])),
+            "isolated": len(payload.get("isolated_evidence", [])),
+        }
+        expected_primary["total"] = sum(expected_primary.values())
+        expected_scalars: dict[str, Any] = {
+            "primary_container_counts": expected_primary,
+            "feature_count": expected_primary["current"] + expected_primary["non_current"],
+            "evidence_count": len(
+                {
+                    reference.get("evidence_id")
+                    for reference in payload.get("canonical_evidence", [])
+                    if isinstance(reference, Mapping)
+                    and isinstance(reference.get("evidence_id"), str)
+                }
+            ),
+        }
+        terminal_to_count = {
+            "CURRENT_FEATURE": "mapped",
+            "NON_CURRENT_FUNCTION": "mapped",
+            "ISOLATED_EVIDENCE": "isolated",
+            "EXCLUDED": "excluded",
+            "BLOCKED": "blocked",
+            "NOT_PRODUCT": "excluded",
+            "UNRESOLVED": "unresolved",
+        }
+        surface_counts: dict[str, dict[str, int]] = {}
+        for surface in payload.get("surfaces", []):
+            if not isinstance(surface, Mapping) or not isinstance(surface.get("surface_type"), str):
+                continue
+            actual = surface_counts.setdefault(
+                str(surface["surface_type"]),
+                {
+                    key: 0
+                    for key in (
+                        "discovered",
+                        "scanned",
+                        "mapped",
+                        "isolated",
+                        "excluded",
+                        "blocked",
+                        "unresolved",
+                    )
+                },
+            )
+            actual["discovered"] += 1
+            actual["scanned"] += 1
+            count_key = terminal_to_count.get(str(surface.get("terminal_classification")))
+            if count_key is not None:
+                actual[count_key] += 1
+        expected_scalars["surface_counts"] = surface_counts
+        blocked_counts: dict[str, int] = {}
+        for item in items:
+            blocked = item.get("blocked")
+            category = blocked.get("reason_category") if isinstance(blocked, Mapping) else None
+            if item.get("terminal_classification") == "BLOCKED" and category in BLOCKED_REASON_CATEGORIES:
+                blocked_counts[str(category)] = blocked_counts.get(str(category), 0) + 1
+        expected_scalars["blocked_counts"] = blocked_counts
+        for field, expected in expected_scalars.items():
+            if coverage.get(field) != expected:
+                coverage[field] = expected
+                changes.append(f"coverage:{field}")
+    return changes
 
 
 def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> list[str]:
@@ -4548,7 +7647,10 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                     and feature_id in item.get("affected_feature_ids", [])
                     for item in payload.get("investigation_items", [])
                 )
-                if not research_complete:
+                if (
+                    not research_complete
+                    and session.get("current_phase") != "EVIDENCE_ADJUDICATION"
+                ):
                     errors.append(f"{prefix}: material UNKNOWN requires completed deep-research")
             if reachability_status == "UNKNOWN" and confidence != "Low":
                 errors.append(f"{prefix}: unresolved dynamic reachability requires Low confidence")
@@ -4811,6 +7913,7 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
 
     surfaces = payload.get("surfaces")
     surface_ids: set[str] = set()
+    surface_by_id: dict[str, Mapping[str, Any]] = {}
     surface_actual: dict[str, dict[str, int]] = {}
     if isinstance(surfaces, list):
         terminal_to_count = {
@@ -4834,6 +7937,7 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                 errors.append(f"{prefix}.surface_id: expected unique non-empty string")
             else:
                 surface_ids.add(surface_id)
+                surface_by_id[surface_id] = surface
             if not isinstance(surface_type, str) or not surface_type:
                 errors.append(f"{prefix}.surface_type: expected non-empty string")
                 continue
@@ -5002,6 +8106,44 @@ def validate_graph(payload: Mapping[str, Any], session: Mapping[str, Any]) -> li
                 errors.append(
                     f"surfaces[{index}]: terminal taxonomy does not match investigation item"
                 )
+
+    for packet_index, packet in enumerate(packets if isinstance(packets, list) else []):
+        if not isinstance(packet, Mapping):
+            continue
+        for candidate_index, candidate in enumerate(packet.get("candidate_functions", [])):
+            if not isinstance(candidate, Mapping):
+                continue
+            reachability = candidate.get("production_reachability")
+            for surface_id in candidate.get("surface_ids", []):
+                surface = surface_by_id.get(str(surface_id))
+                if not isinstance(surface, Mapping):
+                    continue
+                terminal = surface.get("terminal_classification")
+                refs = surface.get("terminal_refs")
+                terminal_ref = refs[0] if isinstance(refs, list) and len(refs) == 1 else None
+                if reachability == "REACHABLE":
+                    if terminal not in {"CURRENT_FEATURE", "NON_CURRENT_FUNCTION"}:
+                        errors.append(
+                            f"accepted_packets[{packet_index}].candidate_functions[{candidate_index}]: "
+                            f"REACHABLE candidate surface {surface_id!r} cannot terminate as {terminal!r}"
+                        )
+                    mapped = feature_by_id.get(str(terminal_ref))
+                    mapped_reachability = (
+                        mapped.get("production_reachability", {}).get("status")
+                        if isinstance(mapped, Mapping)
+                        and isinstance(mapped.get("production_reachability"), Mapping)
+                        else None
+                    )
+                    if mapped_reachability != "REACHABLE":
+                        errors.append(
+                            f"accepted_packets[{packet_index}].candidate_functions[{candidate_index}]: "
+                            f"REACHABLE candidate surface {surface_id!r} lacks a reachable feature terminal"
+                        )
+                elif reachability == "UNREACHABLE" and terminal == "CURRENT_FEATURE":
+                    errors.append(
+                        f"accepted_packets[{packet_index}].candidate_functions[{candidate_index}]: "
+                        f"UNREACHABLE candidate surface {surface_id!r} cannot terminate as CURRENT_FEATURE"
+                    )
 
     isolated_owned = {
         str(item.get("primary_id"))
@@ -5307,7 +8449,7 @@ def _feature_detail_lines(
     for packet in packets:
         candidates = packet.get("candidate_functions", [])
         if any(
-            isinstance(candidate, Mapping) and candidate.get("feature_id") == feature_id
+            isinstance(candidate, Mapping) and candidate.get("function_id") == feature_id
             for candidate in candidates
         ):
             packet_findings.append(packet)
@@ -5342,6 +8484,8 @@ def _feature_detail_lines(
         ("Contrary evidence references", "contrary_evidence_refs"),
         ("Coverage references", "coverage_refs"),
         ("Unknowns", "unknowns"),
+        ("Material conflicts", "material_conflicts"),
+        ("High-impact assessment", "high_impact_assessment"),
     )
     for label, field in scalar_fields:
         _append_label(lines, label, feature.get(field))
@@ -6466,17 +9610,22 @@ def _publish_linted_bytes(draft: Path, output_path: Path, expected_digest: str) 
     temporary: Path | None = None
     published = False
 
-    def reservation_is_owned() -> bool:
+    def reservation_is_owned(*, retry_transient_identity: bool = False) -> bool:
         if reservation_identity is None:
             return False
-        try:
-            stat = output.stat()
-            return (
-                (stat.st_dev, stat.st_ino) == reservation_identity
-                and output.read_bytes() == reservation_token
-            )
-        except OSError:
-            return False
+        attempts = 5 if retry_transient_identity else 1
+        for attempt in range(attempts):
+            try:
+                stat = output.stat()
+                if output.read_bytes() != reservation_token:
+                    return False
+                if (stat.st_dev, stat.st_ino) == reservation_identity:
+                    return True
+            except OSError:
+                return False
+            if attempt + 1 < attempts:
+                time.sleep(0.01)
+        return False
 
     try:
         try:
@@ -6505,7 +9654,7 @@ def _publish_linted_bytes(draft: Path, output_path: Path, expected_digest: str) 
         copied = temporary.read_bytes()
         if _markdown_bytes_digest(copied) != expected_digest:
             raise ContractError("temporary Markdown copy failed digest verification")
-        if not reservation_is_owned():
+        if not reservation_is_owned(retry_transient_identity=True):
             raise ContractError("output reservation was replaced or modified before publication")
         os.replace(temporary, output)
         published = True
@@ -6521,7 +9670,7 @@ def _publish_linted_bytes(draft: Path, output_path: Path, expected_digest: str) 
                 temporary.unlink()
             except FileNotFoundError:
                 pass
-        if not published and reservation_is_owned():
+        if not published and reservation_is_owned(retry_transient_identity=True):
             try:
                 output.unlink()
             except FileNotFoundError:
@@ -7153,7 +10302,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "session-next":
             with session_lock(args.session_root):
                 session_payload = load_session(args.session_root)
-                action = next_action(session_payload)
+                action = next_action(session_payload, args.session_root)
                 if action.get("kind") == "ASK_QUESTION":
                     question = {key: value for key, value in action.items() if key != "kind"}
                     record_event(
@@ -7162,7 +10311,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
                     append_checkpoint(args.session_root, session_payload)
                     save_session(args.session_root, session_payload)
-                    action = next_action(session_payload)
+                    action = next_action(session_payload, args.session_root)
             print(
                 json.dumps(
                     {"command": args.command, "status": "PASS", "result": action},
@@ -7253,13 +10402,40 @@ def main(argv: Sequence[str] | None = None) -> int:
             packet_payload = load_json(args.packet)
             with session_lock(args.session_root):
                 session_payload = load_session(args.session_root)
-                packet_errors = validate_packet(packet_payload, session_payload)
                 registry = session_payload.get("task_registry")
                 task = (
                     registry.get(packet_payload.get("task_id"))
                     if isinstance(registry, Mapping)
                     else None
                 )
+                if not isinstance(task, MutableMapping) and isinstance(registry, Mapping):
+                    correction_tasks = [
+                        candidate
+                        for candidate in registry.values()
+                        if isinstance(candidate, MutableMapping)
+                        and candidate.get("status") == "CORRECTION_REQUESTED"
+                    ]
+                    if len(correction_tasks) == 1:
+                        task = correction_tasks[0]
+                packet_errors = validate_packet(packet_payload, session_payload)
+                if isinstance(task, MutableMapping) and task.get("status") == "CORRECTION_REQUESTED":
+                    rejected_relative = task.get("rejected_packet_path")
+                    allowed_fields = task.get("correction_allowed_fields")
+                    if not isinstance(rejected_relative, str) or not isinstance(allowed_fields, list):
+                        packet_errors.append("correction lineage is missing")
+                    else:
+                        rejected_path = (Path(args.session_root).resolve() / rejected_relative).resolve()
+                        try:
+                            rejected_path.relative_to(Path(args.session_root).resolve())
+                            rejected_packet = load_json(rejected_path)
+                        except (ValueError, ContractError) as exc:
+                            packet_errors.append(f"correction lineage is invalid: {exc}")
+                        else:
+                            packet_errors.extend(
+                                _packet_correction_scope_errors(
+                                    rejected_packet, packet_payload, allowed_fields
+                                )
+                            )
                 if packet_errors:
                     if isinstance(task, MutableMapping) and task.get("status") in {
                         "SUBMITTED",
@@ -7269,6 +10445,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                         if correction_count == 0 and task.get("status") == "SUBMITTED":
                             task["correction_count"] = 1
                             task["status"] = "CORRECTION_REQUESTED"
+                            correction_fields = _packet_correction_fields(packet_errors)
+                            correction_root = Path(args.session_root).resolve() / "corrections"
+                            correction_root.mkdir(parents=True, exist_ok=True)
+                            task_key = hashlib.sha256(
+                                str(task.get("task_id", "packet")).encode("utf-8")
+                            ).hexdigest()[:16]
+                            rejected_path = correction_root / f"rejected-{task_key}-1.json"
+                            atomic_write_json(rejected_path, packet_payload)
+                            task["correction_allowed_fields"] = correction_fields
+                            task["rejected_packet_path"] = rejected_path.relative_to(
+                                Path(args.session_root).resolve()
+                            ).as_posix()
+                            task["rejected_packet_digest"] = _canonical_digest(packet_payload)
                         else:
                             task["status"] = "BLOCKED"
                             task["blocked_reason"] = "SECOND_INVALID_PACKET"
@@ -7291,6 +10480,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 task["accepted_packet_id"] = packet_payload["packet_id"]
                 task["accepted_packet_digest"] = _canonical_digest(packet_payload)
                 task["accepted_packet_artifact_revision"] = packet_payload["artifact_revision"]
+                task.pop("last_packet_errors", None)
+                task.pop("blocked_reason", None)
                 task["processed_investigation_item_ids"] = list(
                     dict.fromkeys(
                         [
@@ -7319,7 +10510,45 @@ def main(argv: Sequence[str] | None = None) -> int:
             graph_payload = load_json(args.graph)
             with session_lock(args.session_root):
                 session_payload = load_session(args.session_root)
+                mechanical_changes: list[str] = []
+                if args.repair_mechanics:
+                    expected_graph = (
+                        Path(args.session_root).resolve() / "feature-graph.json"
+                    ).resolve()
+                    if Path(args.graph).resolve() != expected_graph:
+                        raise ContractError(
+                            "mechanical repair is restricted to session feature-graph.json"
+                        )
+                    mechanical_changes = repair_graph_mechanics(
+                        graph_payload, session_payload
+                    )
+                    if mechanical_changes:
+                        metadata = graph_payload.get("metadata")
+                        if isinstance(metadata, MutableMapping):
+                            metadata["updated_at"] = _utc_now()
+                            metadata["artifact_revision"] = int(
+                                session_payload.get("artifact_revision", -1)
+                            ) + 1
+                        atomic_write_json(args.graph, graph_payload)
+                        _touch_session(session_payload)
+                        append_checkpoint(args.session_root, session_payload)
+                        save_session(args.session_root, session_payload)
                 graph_errors = validate_graph(graph_payload, session_payload)
+            if args.repair_mechanics:
+                print(
+                    json.dumps(
+                        {
+                            "command": args.command,
+                            "status": "PASS",
+                            "repaired": bool(mechanical_changes),
+                            "mechanical_changes": mechanical_changes,
+                            "remaining_validation_errors": graph_errors,
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                )
+                return SUCCESS
             if graph_errors:
                 raise ContractError("; ".join(graph_errors))
             print(

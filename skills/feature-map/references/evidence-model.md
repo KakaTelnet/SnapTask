@@ -5,6 +5,7 @@
 - [Semantic feature identity and granularity](#semantic-feature-identity-and-granularity)
 - [Primary containers](#primary-containers)
 - [Feature and role records](#feature-and-role-records)
+- [Executable normalization](#executable-normalization)
 - [Current behavior and product intent](#current-behavior-and-product-intent)
 - [Reachability, dead code, and chain coverage](#reachability-dead-code-and-chain-coverage)
 - [State and confidence adjudication](#state-and-confidence-adjudication)
@@ -94,6 +95,64 @@ role investigation, keep confidence Low while the actor remains unidentified.
 When evidence identifies the actor, supersede or merge the placeholder and invalidate dependent
 role matrices, feature splits, statistics, and rendered sections before recomputing them. Preserve
 the supersession evidence and do not silently rewrite prior investigation records.
+
+## Executable normalization
+
+`INITIALIZE_FEATURE_GRAPH_DRAFT` is a deterministic state action. It writes only the bound accepted
+packets, canonicalized evidence coordinates, authoritative discovery bindings, metadata, and empty
+product-semantic containers. It does not classify a capability, role, or surface and is never a
+valid final graph by itself.
+
+After initialization, `NORMALIZE_FEATURE_SURFACE` is the executable semantic unit. Normalize exactly
+the named authoritative surface in one work cycle. Create or update its canonical product capability,
+roles, structured details, terminal surface record, and any required investigation or isolated record.
+Reuse an existing feature when another channel exposes the same product capability. Do not classify a
+second surface in the same action. Checkpoint the edited graph, then obtain the next surface action.
+Only after every authoritative surface has a terminal record may the workflow enter graph validation.
+
+When a later accepted packet is absent from the current graph, `NORMALIZE_ACCEPTED_PACKET_DELTA`
+precedes surface-by-surface work. Merge exactly that immutable packet in one semantic work cycle.
+Preserve existing valid features and surfaces, update an existing capability when the packet adds an
+omitted role, state, interaction, policy, chain stage, or evidence binding, and create terminals only
+for genuinely new authoritative surfaces. Append the bound discovery source and canonicalize new
+evidence once. Do not erase the first reconnaissance or rebuild the graph from the remediation packet.
+
+Every accepted packet remains immutable inside `accepted_packets`; normalization deduplicates
+product capabilities without rewriting Subagent evidence. Canonicalize cited evidence once, add
+reverse claim links, and reconcile roles, discovered surfaces, the three primary containers,
+investigation items, and coverage counts.
+
+Use `item_templates` and `enum_contract` as the executable shape and vocabulary for every nested
+record. Do not replace structured availability, interaction, evidence-group, conflict, input,
+dependency, non-functional, reachability, or dead-code records with prose strings.
+
+Every detailed feature also records `material_conflicts` and `high_impact_assessment`; the latter
+binds the main-Agent risk decision, canonical risk categories, second-investigation decision, and
+rationale. A material direct production-evidence conflict always produces two blinded tasks. A
+high-impact feature without such a conflict follows its recorded second-investigation decision.
+
+The normalization action is complete only after accepted packet evidence has been synthesized into
+canonical evidence, roles, surfaces, current or non-current features, isolated evidence where
+needed, terminal investigation items, reverse references, and reconciled coverage counts. Do not
+validate or record the graph while it still contains template markers. First replace or remove
+every illustrative record, classify every authoritative discovered surface to exactly one terminal,
+and complete every required chain and evidence binding. Validation and transactional acceptance
+occur in EVIDENCE_ADJUDICATION, not while normalization is still authoring the graph.
+
+When `session-next` returns `REPAIR_GRAPH_MECHANICS`, run its exact command as one state action. The
+deterministic tool may derive only canonical evidence reverse links, reconciled counts,
+unambiguous feature-to-investigation-item coverage links, and owner-task assignment bookkeeping.
+It must not choose feature identity, state, confidence, role meaning, terminal classification,
+conflict materiality, or any other product semantics.
+
+For `CORRECT_FEATURE_GRAPH`, correct every returned `validation_errors` entry in the same action,
+then run `validate-graph` and checkpoint before responding. Preserve accepted packet bytes and all
+unrelated validated semantic records during every correction; do not fix one error and defer the
+rest when the complete deterministic error set is already available.
+
+For `RECORD_VALID_FEATURE_GRAPH`, record `artifact_event_template` unchanged and checkpoint before
+transitioning to deep research. The recorded digest binds the accepted graph; changing the graph
+afterward requires revalidation rather than reusing that acceptance.
 
 ## Current behavior and product intent
 
