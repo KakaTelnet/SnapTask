@@ -1,5 +1,7 @@
 # Task Decompose Review 实施计划
 
+> 文档状态：已执行的历史实施计划。文中的 `Ready` 和 `Proposed` 是当时状态，不是当前待办；当前行为以 Skill、fixtures 和合同脚本为准。
+
 ## 目标行为
 
 新增独立、只审核的 `task-decompose-review` Skill，并通过静态合同、受控 fixture live eval 和代表性端到端评估，证明 `task-decompose` 能正确处理上游 Goal 状态、保持合同边界并生成低冲突且可验证的任务卡。

@@ -21,7 +21,8 @@ tests/
 tmp_py/
   tmp_*_contract.py     # Structural contract check (validates SKILL.md, templates, JSON cases)
   tmp_*_run_*_evals.py  # Live model evaluation harness (runs the skill against cases)
-ai_docs/notes/          # Design docs and implementation plans
+ai_docs/notes/          # Current design and roadmap references; see its dated index
+ai_docs/logs/           # Historical design, implementation, and validation records
 .codex-plugin/plugin.json  # Plugin manifest (name, version, capabilities, skills path)
 ```
 
@@ -83,7 +84,6 @@ No compilation step. Use the project virtual environment:
 
 # Live model evaluations (costs API calls)
 ./venv/bin/python3 tmp_py/tmp_20260715_run_goal_make_evals.py --self-test   # smoke test
-./venv/bin/python3 tmp_py/tmp_20260715_run_goal_make_evals.py --list        # list cases
 ./venv/bin/python3 tmp_py/tmp_20260715_run_goal_review_evals.py --fixtures --list
 ./venv/bin/python3 tmp_py/tmp_20260722_run_task_decompose_review_evals.py --list
 ./venv/bin/python3 tmp_py/tmp_20260722_run_task_decompose_e2e_evals.py --list
@@ -99,7 +99,7 @@ No compilation step. Use the project virtual environment:
 # E2E evals generate an artifact first, then review it in a fresh context
 ./venv/bin/python3 tmp_py/tmp_20260722_run_task_decompose_e2e_evals.py --ids e2e-1 --repeat 1
 
-# Reviewer harnesses support strict-majority consensus (default: 3 runs)
+# Task Decompose Reviewer defaults to three-run strict-majority consensus
 ./venv/bin/python3 tmp_py/tmp_20260722_run_task_decompose_review_evals.py --ids fixture-1 --repeat 3
 
 # JSON validation (all test files)
@@ -115,7 +115,9 @@ Tests are durable JSON contracts, not ephemeral scripts. Each case has an `id`, 
 
 Contract scripts validate structural invariants (required sections exist, case IDs are unique, verdict distributions are correct). Consensus contracts verify strict-majority agreement across multiple runs. Live harnesses run actual model calls with `--repeat` for consensus and `--list` for discovery.
 
-Maker and Reviewer harnesses default to three-run strict-majority consensus. E2E harnesses generate an artifact in a fresh context, then pass the generated artifact (not the case's expected output) through the corresponding Reviewer.
+Live-eval defaults differ by generation. Aim Maker/Reviewer and Goal Maker use one run. Goal Reviewer uses one run for compact cases and three runs with `--fixtures`. Plan Maker/Reviewer/E2E, Spec Maker/Reviewer/E2E, and Task Decompose Reviewer/E2E use three-run strict-majority consensus. Pass `--repeat 1` for a focused diagnostic when the harness supports it.
+
+E2E harnesses generate an artifact in a fresh context, then pass that generated artifact (not the case's expected output) through the corresponding Reviewer.
 
 The Spec Maker accepts a Normative Contract Ledger of confirmed architecture decisions that must be preserved verbatim. Its E2E case `approved-api-docs-zh` is a deliberate heavyweight fixture that stress-tests this contract-preservation behavior.
 

@@ -1,7 +1,9 @@
 # SnapTask 完整 Pipeline 设计
 
 **日期：2026-07-24**
-**状态：设计完成，待实施**
+**状态：Planned（部分实现的路线设计，非当前实现清单）**
+
+> 当前权威实现为项目层 `aim -> plan -> spec` 和模块层 `goal -> task-decompose`，共 10 个 Skill。`rules-make/rules-review`、`tasks-make/tasks-review` 和 `$issue` 尚未实现；本文中的“新增”和目录清单保留 2026-07-24 的设计语境。
 
 ---
 

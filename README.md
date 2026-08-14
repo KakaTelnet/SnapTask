@@ -1,0 +1,62 @@
+# SnapTask
+
+SnapTask is a Codex plugin that turns rough project intent into independently reviewed planning artifacts and verifiable AI-agent task cards. It prevents downstream work from silently weakening approved goals, product decisions, architecture contracts, or evidence requirements.
+
+## Workflows
+
+### Project planning
+
+```text
+$aim-make -> $aim-review -> $plan-make -> $plan-review -> $spec-make -> $spec-review
+```
+
+- Aim defines users, value, boundaries, and success criteria.
+- Plan defines priorities, journeys, delivery phases, non-functional requirements, and risks.
+- Spec defines architecture, module and data ownership, interfaces, deployment, and ADRs.
+
+The project pipeline currently ends at `$spec-review`. The planned Rules and Tasks skill pairs are not implemented.
+
+### Module execution
+
+```text
+$snap-goal-make -> $snap-goal-review -> $task-decompose -> $task-decompose-review
+```
+
+- Goal turns a concrete intent into an outcome or bounded investigation with acceptance evidence.
+- Task Decompose creates low-conflict, independently verifiable task cards and execution order.
+
+## Why Maker And Reviewer Are Separate
+
+Maker skills create and revise artifacts but never score their own work. Reviewer skills independently return one exact verdict:
+
+- `通过: Approved`
+- `修订: Revision Required`
+- `驳回: Rejected`
+
+Approved artifacts remain unchanged through handoff. Rejected artifacts stop the pipeline instead of being cosmetically rewritten downstream.
+
+## Use
+
+After this plugin is installed and enabled in Codex, invoke the skill matching the current stage. Typical starting prompts are:
+
+```text
+Use $aim-make to turn this project idea into a complete Aim.
+Use $snap-goal-make to turn this module request into a verifiable Goal.
+Use $task-decompose to turn this approved Goal into task cards.
+```
+
+This repository does not currently document a public marketplace installation command. Development-only temporary marketplace paths are not supported installation instructions.
+
+## Repository Development
+
+There is no build step. Run model-free structural validation with the checked-in virtual environment:
+
+```bash
+./venv/bin/python3 tmp_py/tmp_20260729_run_full_static_regression.py
+jq empty .codex-plugin/plugin.json tests/*.json
+git diff --check
+```
+
+Live evaluation harnesses call `codex`, consume model capacity, and retain outputs under `/private/tmp/snap-*-evals`. Use `--list` where supported and select one case before running a full consensus evaluation.
+
+See `AGENTS.md` for the compact repository change map, `CLAUDE.md` for detailed contributor guidance, and `ai_docs/notes/20260806-1805_文档索引.md` for document authority and history.

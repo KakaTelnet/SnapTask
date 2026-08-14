@@ -1,5 +1,7 @@
 # Spec Make / Spec Review 实施计划
 
+> 文档状态：历史实施与验证记录，保留截至 2026-07-29 的证据和剩余条件。当前行为以 `skills/spec-make/`、`skills/spec-review/` 及其合同测试为准。
+
 **日期：2026-07-28**  
 **状态：Maker / Reviewer 全量 live eval 完成；复杂 E2E 证据闭环中**
 

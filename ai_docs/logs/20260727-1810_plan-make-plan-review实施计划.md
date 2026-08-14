@@ -1,5 +1,7 @@
 # Plan Make / Plan Review 实施计划
 
+> 文档状态：已完成的历史实施与验证记录。当前行为以 `skills/plan-make/`、`skills/plan-review/` 及其合同测试为准。
+
 **日期：2026-07-27**
 **状态：已完成并通过全量 live eval、E2E 与本地回归**
 

@@ -1,5 +1,7 @@
 # aim-make + aim-review 实施计划
 
+> 文档状态：已执行的历史实施计划。当前行为以 `skills/aim-make/`、`skills/aim-review/` 及其合同测试为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 实现 aim-make（意图澄清 + 产出 aim.md）和 aim-review（独立审查 aim.md，三态裁决）两个 skill，作为 SnapTask 完整 pipeline 的入口节点。

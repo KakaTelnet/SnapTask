@@ -1,71 +1,43 @@
-# Repository Guidelines
+# SnapTask Agent Guide
 
-## Project Structure & Module Organization
+## Repository Shape
 
-SnapTask is a Codex plugin with project-level and module-level Maker / Reviewer pairs:
+- This is a Codex plugin with no build or package-manager step. `.codex-plugin/plugin.json` exposes ten skills from `skills/`.
+- The project pipeline is `aim-make -> aim-review -> plan-make -> plan-review -> spec-make -> spec-review`; it currently stops at `spec-review` because `rules-make` and `tasks-make` are not implemented.
+- The module pipeline is `snap-goal-make -> snap-goal-review -> task-decompose -> task-decompose-review`.
+- Each skill owns its behavior in `skills/<name>/SKILL.md`, launcher metadata in `agents/openai.yaml`, and templates or rubrics in `references/`. Do not create hidden cross-skill reference dependencies.
+- Maker and Reviewer roles are intentionally separate: Makers never score their own artifact, Reviewers never rewrite it, and approved Aim, Plan, Spec/ADR, and Goal snapshots remain unchanged through handoff.
+- Preserve the verdict labels exactly: `通过: Approved`, `修订: Revision Required`, and `驳回: Rejected`.
 
-- `skills/aim-make/` turns rough project intent into a complete Aim.
-- `skills/aim-review/` independently gates Aim quality before planning.
-- `skills/plan-make/` turns an approved Aim into a complete product Plan.
-- `skills/plan-review/` independently gates Plan quality before architecture design.
-- `skills/spec-make/` turns an approved Plan into a complete architecture Spec and ADR set.
-- `skills/spec-review/` independently gates Spec quality before project rules are defined.
-- `skills/snap-goal-make/` turns rough intent into a complete Goal through guided conversation.
-- `skills/snap-goal-review/` independently checks Goal quality and returns a verdict.
-- `skills/task-decompose/` converts approved Goals into verifiable task cards.
-- `skills/task-decompose-review/` independently reviews decomposition quality, gate handling, and handoff safety.
+## Change Map
 
-Each skill keeps its executable contract in `SKILL.md`, launcher metadata in `agents/openai.yaml`, and supporting templates or rubrics in `references/`. Plugin metadata lives in `.codex-plugin/plugin.json`. Durable behavior cases are stored in `tests/*.json`; Python contract and evaluation harnesses live in `tmp_py/`. Design and implementation notes belong in `ai_docs/notes/`.
+- Behavior changes normally require the owning `SKILL.md`, a focused durable case in `tests/*.json`, and the matching structural contract or live harness in `tmp_py/` to stay synchronized.
+- `tests/goal-fixtures.json` and `tests/task-decompose-review-fixtures.json` index multi-format files in sibling fixture directories; update both the index and fixture when changing that corpus.
+- Contract scripts assert literal protocol fragments across skills, references, cases, runners, plugin metadata, and sometimes this guide. Run the focused contract after wording changes, not only after Python changes.
+- The Goal Maker contract specifically expects this guide to identify `skills/snap-goal-make/` and `goal-make-cases.json`.
+- For Spec work, an indexed `Normative Contract Ledger` is part of the complete bundle and must remain verbatim; the Spec and ADRs trace to it rather than replacing it with summaries.
 
-## Build, Test, and Development Commands
+## Verification
 
-There is no compilation step. Use the project virtual environment for Python checks:
+Use the checked-in virtual environment; do not invoke system Python.
 
 ```bash
-./venv/bin/python3 tmp_py/tmp_20260715_goal_make_contract.py
-./venv/bin/python3 tmp_py/tmp_20260715_goal_review_contract.py
-./venv/bin/python3 tmp_py/tmp_20260721_goal_review_consensus_contract.py
-./venv/bin/python3 tmp_py/tmp_20260722_task_decompose_review_contract.py
-./venv/bin/python3 tmp_py/tmp_20260722_task_decompose_review_consensus_contract.py
-./venv/bin/python3 tmp_py/tmp_20260722_task_decompose_e2e_contract.py
-./venv/bin/python3 tmp_py/tmp_20260724_aim_make_contract.py
-./venv/bin/python3 tmp_py/tmp_20260724_aim_review_contract.py
+# All structural contracts, Spec harness discovery, and all ten skill validators; no model calls
+./venv/bin/python3 tmp_py/tmp_20260729_run_full_static_regression.py
+
+# Focused structural check example
 ./venv/bin/python3 tmp_py/tmp_20260727_plan_make_contract.py
-./venv/bin/python3 tmp_py/tmp_20260728_plan_make_consensus_contract.py
-./venv/bin/python3 tmp_py/tmp_20260727_plan_review_contract.py
-./venv/bin/python3 tmp_py/tmp_20260727_plan_review_consensus_contract.py
-./venv/bin/python3 tmp_py/tmp_20260727_plan_e2e_contract.py
-./venv/bin/python3 tmp_py/tmp_20260728_spec_make_contract.py
-./venv/bin/python3 tmp_py/tmp_20260728_spec_make_consensus_contract.py
-./venv/bin/python3 tmp_py/tmp_20260728_spec_review_contract.py
-./venv/bin/python3 tmp_py/tmp_20260728_spec_review_consensus_contract.py
-./venv/bin/python3 tmp_py/tmp_20260728_spec_e2e_contract.py
-./venv/bin/python3 tmp_py/tmp_20260715_run_goal_make_evals.py --self-test
-./venv/bin/python3 tmp_py/tmp_20260715_run_goal_review_evals.py --fixtures --list
-./venv/bin/python3 tmp_py/tmp_20260722_run_task_decompose_review_evals.py --list
-./venv/bin/python3 tmp_py/tmp_20260722_run_task_decompose_e2e_evals.py --list
+
+# Model-free case discovery, then one focused live evaluation
 ./venv/bin/python3 tmp_py/tmp_20260727_run_plan_make_evals.py --list
-./venv/bin/python3 tmp_py/tmp_20260727_run_plan_review_evals.py --list
-./venv/bin/python3 tmp_py/tmp_20260727_run_plan_e2e_evals.py --list
-./venv/bin/python3 tmp_py/tmp_20260728_run_spec_make_evals.py --list
-./venv/bin/python3 tmp_py/tmp_20260728_run_spec_review_evals.py --list
-./venv/bin/python3 tmp_py/tmp_20260728_run_spec_e2e_evals.py --list
-jq empty .codex-plugin/plugin.json tests/goal-make-cases.json tests/goal-review-cases.json tests/*.json
+./venv/bin/python3 tmp_py/tmp_20260727_run_plan_make_evals.py --ids discovery-approved-aim-zh --repeat 1
+
+# Repository-wide data and whitespace checks not included by the static runner
+jq empty .codex-plugin/plugin.json tests/*.json
 git diff --check
 ```
 
-Run `--validate-existing` on the Maker harness to recheck retained behavior outputs without invoking a model. The Goal Reviewer contract also validates the indexed multi-format corpus in `tests/goal-fixtures.json`; pass `--fixtures` only when its live behavioral evidence must be refreshed. The Task Decompose Reviewer uses three-run strict-majority consensus by default; its E2E harness generates a decomposition first, then reviews that result in a fresh context.
-The Plan Maker and Plan Reviewer both default to three-run strict-majority consensus. The Plan E2E harness generates a Plan from an approved Aim, then reviews the generated artifact in a fresh context.
-The Spec Maker and Spec Reviewer use the same consensus gate. The Spec E2E harness generates a Spec and ADR set from approved Aim and Plan snapshots, then reviews the generated artifact in a fresh context.
-
-## Coding Style & Naming Conventions
-
-Write concise, imperative Markdown. State boundaries, required behavior, and output shapes explicitly. Keep skill directories and front-matter names in lowercase kebab-case; preserve established snake_case YAML keys such as `display_name` and `default_prompt`. Use ASCII punctuation unless localized content requires otherwise. Keep references inside the owning skill instead of creating cross-skill hidden dependencies.
-
-## Testing Guidelines
-
-Treat JSON cases as durable regression contracts. Every new behavior needs a focused case with required, forbidden, or structured assertions. Keep Maker creation separate from Reviewer scoring, preserve approved Aim, Plan, Spec, ADR, and Goal artifacts unchanged, and map revisions back to the owning Maker. Before submitting, run the relevant contract scripts, harness checks, JSON validation, and `git diff --check`.
-
-## Commit & Pull Request Guidelines
-
-Use short imperative subjects matching repository history, for example `Refine Goal maker behavior fixtures`. Keep commits scoped to one protocol or validation change. Pull requests should summarize behavior changes, list affected skills, include exact validation commands and results, link related issues, and call out contract or handoff changes. Screenshots are needed only for user-visible rendered UI changes.
+- The full static runner hard-codes `/Users/kaka/.codex/skills/.system/skill-creator/scripts/quick_validate.py`; if that installation is absent, run the relevant contract scripts and report the missing validator rather than treating it as a product failure.
+- Live eval harnesses call `codex`, write retained output under `/private/tmp/snap-*-evals`, and can be slow or costly. Use `--list` first and `--ids` for one case; Plan, Spec, and Task Decompose Reviewer/E2E harnesses otherwise default to three-run strict-majority consensus.
+- Most harnesses take comma-separated `--ids`; the two Aim harnesses uniquely take space-separated IDs. Goal and Aim Maker harnesses support `--validate-existing` to recheck retained outputs without model calls.
+- E2E harnesses generate with the Maker and review that generated artifact in a fresh context; do not substitute an expected fixture output for the generated handoff.
