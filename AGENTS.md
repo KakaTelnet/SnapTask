@@ -12,10 +12,11 @@
 
 ## Change Map
 
-- Behavior changes normally require the owning `SKILL.md`, a focused durable case in `tests/*.json`, and the matching structural contract or live harness in `tmp_py/` to stay synchronized.
+- Behavior changes normally require the owning `SKILL.md`, a focused durable case in `tests/*.json`, and the matching spec entry or live harness in `tmp_py/` to stay synchronized.
 - `tests/goal-fixtures.json` and `tests/task-decompose-review-fixtures.json` index multi-format files in sibling fixture directories; update both the index and fixture when changing that corpus.
-- Contract scripts assert literal protocol fragments across skills, references, cases, runners, plugin metadata, and sometimes this guide. Run the focused contract after wording changes, not only after Python changes.
-- The Goal Maker contract specifically expects this guide to identify `skills/snap-goal-make/` and `goal-make-cases.json`.
+- `tmp_20260818_skill_contract_check.py` drives every structural check from one `SPEC` table. Adding a skill, a reference, a case mode, or a required section means editing that table, not writing a new script. It asserts structure and resolution, never prose, so wording may be tightened freely.
+- Renaming a required section, breaking a `$skill-name` cross-reference, or dropping a Reviewer's Artifact Authority Boundary will fail that check. All three are intentional tripwires.
+- `tests/spec-e2e-cases.json` carries its normative ledger as the ordered array `architecture_decision_blocks`; append a new block at the end rather than adding a key.
 - For Spec work, an indexed `Normative Contract Ledger` is part of the complete bundle and must remain verbatim; the Spec and ADRs trace to it rather than replacing it with summaries.
 
 ## Verification
@@ -26,15 +27,15 @@ Use the checked-in virtual environment; do not invoke system Python.
 # All structural contracts, Spec harness discovery, and all ten skill validators; no model calls
 ./venv/bin/python3 tmp_py/tmp_20260729_run_full_static_regression.py
 
-# Focused structural check example
-./venv/bin/python3 tmp_py/tmp_20260727_plan_make_contract.py
+# All ten skill contracts from one spec table
+./venv/bin/python3 tmp_py/tmp_20260818_skill_contract_check.py
 
 # Model-free case discovery, then one focused live evaluation
 ./venv/bin/python3 tmp_py/tmp_20260727_run_plan_make_evals.py --list
 ./venv/bin/python3 tmp_py/tmp_20260727_run_plan_make_evals.py --ids discovery-approved-aim-zh --repeat 1
 
 # Repository-wide data and whitespace checks not included by the static runner
-jq empty .codex-plugin/plugin.json tests/*.json
+jq empty .codex-plugin/plugin.json .claude-plugin/plugin.json tests/*.json
 git diff --check
 ```
 

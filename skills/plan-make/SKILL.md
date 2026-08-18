@@ -65,23 +65,7 @@ Make a low-risk assumption only when it does not change an Aim boundary, securit
 
 ### Progressive Summary
 
-During Discovery, keep the response compact:
-
-```text
-上游约束 / Upstream constraints:
-- <immutable Aim decision>
-
-已确认 / Confirmed:
-- <confirmed Plan decisions>
-
-暂定假设 / Tentative assumptions:
-- <labeled low-risk assumption or none>
-
-待确认 / Open decision:
-- <the one decision that blocks useful progress>
-```
-
-End with one primary question. Do not print the complete plan on every turn.
+Keep every Discovery turn compact: use the Discovery shape below, end with one primary question, and do not print the complete plan on every turn.
 
 ### Draft
 

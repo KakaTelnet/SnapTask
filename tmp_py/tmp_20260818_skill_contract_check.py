@@ -37,6 +37,7 @@ VERDICTS = ("通过: Approved", "修订: Revision Required", "驳回: Rejected")
 # Sections every Maker and every Reviewer must declare. Section names are the
 # skill's own structure, not prose: renaming one is a real contract change.
 MAKER_SECTIONS = (
+    "Overview",
     "Core Boundary",
     "Entry Selection",
     "Multi-Turn Protocol",
@@ -45,8 +46,14 @@ MAKER_SECTIONS = (
     "Output Shapes",
 )
 REVIEWER_SECTIONS = (
+    "Overview",
+    "Core Rule",
     "Artifact Authority Boundary",
+    "Review Workflow",
+    "Judgment Rules",
+    "Handoff Contract",
     "Output Contract",
+    "Common Mistakes",
 )
 
 # Per-skill spec. `cases` entries are validated against the real corpus.

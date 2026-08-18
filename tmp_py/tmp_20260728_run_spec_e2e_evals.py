@@ -42,17 +42,16 @@ def load_cases() -> list[dict[str, object]]:
 
 
 def combined_architecture_decisions(case: dict[str, object]) -> str:
-    """Join the base decision set with ordered durable fixture supplements."""
-    parts = [str(case["architecture_decisions"])]
-    supplement_keys = sorted(
-        key for key in case if key.startswith("architecture_decisions_")
-    )
-    parts.extend(
-        str(case[key]).strip()
-        for key in supplement_keys
-        if str(case[key]).strip()
-    )
-    return "\n\n".join(parts)
+    """Join the ordered normative decision blocks into one ledger payload.
+
+    Blocks are an ordered array: append a new one at the end. They were once
+    separate `architecture_decisions_*` keys joined in sorted() order, which
+    forced each new supplement to carry another leading `z` to sort last.
+    """
+    blocks = case["architecture_decision_blocks"]
+    if not isinstance(blocks, list):
+        raise TypeError(f"{case.get('id')}: architecture_decision_blocks must be a list")
+    return "\n\n".join(str(block).strip() for block in blocks if str(block).strip())
 
 
 def build_generation_prompt(case: dict[str, object]) -> str:

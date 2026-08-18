@@ -55,7 +55,7 @@ There is no build step. Run model-free structural validation with the checked-in
 
 ```bash
 ./venv/bin/python3 tmp_py/tmp_20260729_run_full_static_regression.py
-jq empty .codex-plugin/plugin.json tests/*.json
+jq empty .codex-plugin/plugin.json .claude-plugin/plugin.json tests/*.json
 git diff --check
 ```
 

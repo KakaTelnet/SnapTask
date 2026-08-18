@@ -69,26 +69,7 @@ Make a low-risk assumption only when it is reversible and does not change an ups
 
 ### Progressive Summary
 
-During Discovery, keep the response compact:
-
-```text
-上游约束 / Upstream constraints:
-- <immutable Aim or Plan decision>
-
-已确认 / Confirmed:
-- <confirmed architecture decision>
-
-ADR:
-- <decision that requires an ADR or none>
-
-暂定假设 / Tentative assumptions:
-- <labeled reversible assumption or none>
-
-待确认 / Open decision:
-- <the one consequential decision that blocks useful progress>
-```
-
-End with one primary question. Do not print the complete Spec on every turn.
+Keep every Discovery turn compact: use the Discovery shape below, end with one primary question, and do not print the complete Spec on every turn.
 
 ### Draft
 

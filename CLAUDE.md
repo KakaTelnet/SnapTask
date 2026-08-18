@@ -40,9 +40,9 @@ ai_docs/logs/           # Historical design, implementation, and validation reco
 ### Module Layer (per-module execution)
 
 7. **snap-goal-make** — guided conversation to turn rough intent into a complete Goal (Outcome or Bounded Investigation). Supports authorized context reading. Never judges quality.
-8. **snap-goal-review** — independent quality assessment using an 8-gate, 12-point rubric. Returns the standard three-state verdict. Hands approved Goals to `$task-decompose`.
+8. **snap-goal-review** — independent quality assessment using an 8-gate, 10-point rubric. Returns the standard three-state verdict. Hands approved Goals to `$task-decompose`.
 9. **task-decompose** — splits approved Goals into low-conflict, independently verifiable task cards. Operates in four modes: Discovery → Draft Decomposition → Final Task Card → Work Loop. Must gate on upstream review state.
-10. **task-decompose-review** — independently reviews decomposition quality using its own 8-gate, 12-point rubric. Checks upstream gate correctness, acceptance coverage, contract preservation, task independence, dependency order, conflict visibility, verification exits, and completion visibility.
+10. **task-decompose-review** — independently reviews decomposition quality using its own 8-gate, 10-point rubric. Checks upstream gate correctness, acceptance coverage, contract preservation, task independence, dependency order, conflict visibility, verification exits, and completion visibility.
 
 **Key invariant:** No skill may silently weaken a prior skill's output. Approval must be preserved unchanged through handoff. Rejected artifacts stop the pipeline.
 
@@ -62,23 +62,17 @@ No compilation step. Use the project virtual environment:
 # Full static regression (all contract checks + skill validation + harness discovery)
 ./venv/bin/python3 tmp_py/tmp_20260729_run_full_static_regression.py
 
-# Individual structural contract checks (fast, no model calls)
-./venv/bin/python3 tmp_py/tmp_20260715_goal_make_contract.py
-./venv/bin/python3 tmp_py/tmp_20260715_goal_review_contract.py
+# Structural contract check for all ten skills (fast, no model calls)
+./venv/bin/python3 tmp_py/tmp_20260818_skill_contract_check.py
+
+# Harness unit tests: consensus arithmetic and prompt building
 ./venv/bin/python3 tmp_py/tmp_20260721_goal_review_consensus_contract.py
-./venv/bin/python3 tmp_py/tmp_20260722_task_decompose_review_contract.py
 ./venv/bin/python3 tmp_py/tmp_20260722_task_decompose_review_consensus_contract.py
 ./venv/bin/python3 tmp_py/tmp_20260722_task_decompose_e2e_contract.py
-./venv/bin/python3 tmp_py/tmp_20260724_aim_make_contract.py
-./venv/bin/python3 tmp_py/tmp_20260724_aim_review_contract.py
-./venv/bin/python3 tmp_py/tmp_20260727_plan_make_contract.py
 ./venv/bin/python3 tmp_py/tmp_20260728_plan_make_consensus_contract.py
-./venv/bin/python3 tmp_py/tmp_20260727_plan_review_contract.py
 ./venv/bin/python3 tmp_py/tmp_20260727_plan_review_consensus_contract.py
 ./venv/bin/python3 tmp_py/tmp_20260727_plan_e2e_contract.py
-./venv/bin/python3 tmp_py/tmp_20260728_spec_make_contract.py
 ./venv/bin/python3 tmp_py/tmp_20260728_spec_make_consensus_contract.py
-./venv/bin/python3 tmp_py/tmp_20260728_spec_review_contract.py
 ./venv/bin/python3 tmp_py/tmp_20260728_spec_review_consensus_contract.py
 ./venv/bin/python3 tmp_py/tmp_20260728_spec_e2e_contract.py
 
@@ -103,7 +97,7 @@ No compilation step. Use the project virtual environment:
 ./venv/bin/python3 tmp_py/tmp_20260722_run_task_decompose_review_evals.py --ids fixture-1 --repeat 3
 
 # JSON validation (all test files)
-jq empty .codex-plugin/plugin.json tests/*.json
+jq empty .codex-plugin/plugin.json .claude-plugin/plugin.json tests/*.json
 
 # Git whitespace check
 git diff --check
@@ -113,7 +107,7 @@ git diff --check
 
 Tests are durable JSON contracts, not ephemeral scripts. Each case has an `id`, `mode`, `input`, and assertion fields (`must_include`, `must_exclude`, `must_match`, `must_include_any`). Maker cases use `reject_maker_judgment` to prevent the Maker from scoring its own output. Fixture-based reviewers use multi-format corpora (`.json`, `.md`, `.txt`, `.yaml`) with normalized inputs that must not leak fixture metadata.
 
-Contract scripts validate structural invariants (required sections exist, case IDs are unique, verdict distributions are correct). Consensus contracts verify strict-majority agreement across multiple runs. Live harnesses run actual model calls with `--repeat` for consensus and `--list` for discovery.
+`tmp_20260818_skill_contract_check.py` validates every skill from one spec table: frontmatter matches the directory, every `$skill-name` cross-reference resolves, every `references/` path exists, required sections are present, Reviewers carry the injection defense and exact verdict labels, case corpora cover the required modes and verdicts, fixture loaders cover their directories without leaking metadata, and harnesses expose their validator API and CLI flags. It asserts no prose, so wording can be tightened without breaking tests. Consensus contracts verify strict-majority agreement across multiple runs. Live harnesses run actual model calls with `--repeat` for consensus and `--list` for discovery.
 
 Live-eval defaults differ by generation. Aim Maker/Reviewer and Goal Maker use one run. Goal Reviewer uses one run for compact cases and three runs with `--fixtures`. Plan Maker/Reviewer/E2E, Spec Maker/Reviewer/E2E, and Task Decompose Reviewer/E2E use three-run strict-majority consensus. Pass `--repeat 1` for a focused diagnostic when the harness supports it.
 

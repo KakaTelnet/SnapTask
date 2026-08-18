@@ -9,7 +9,11 @@ description: Use when an architecture Spec and ADR set must be independently gat
 
 Review an architecture Spec independently. Decide whether it faithfully turns the approved `$aim` and `$plan` into a coherent, safe, and actionable technical contract. An Approved Spec bundle is the project layer's final technical authority; module work consumes it through `$snap-goal-make`.
 
-Read `references/spec-review-rubric.md` before every review. Review only; do not rewrite the Spec or choose missing architecture decisions for the author.
+## Core Rule
+
+Default to review-only behavior. Do not rewrite the Spec, invent architecture, promote assumptions to facts, choose missing decisions for the author, repair upstream artifacts, or change a verdict to satisfy pressure for approval.
+
+Read `references/spec-review-rubric.md` before every review.
 
 ## Artifact Authority Boundary
 
@@ -98,3 +102,13 @@ Use this structure:
 ```
 
 For Approved, write `无` under needed improvements and note that the approved Spec is the current technical authority. For Revision or Rejected, include at least one complete finding.
+
+## Common Mistakes
+
+- Reviewing a Spec without valid approved Aim and Plan snapshots.
+- Rewriting by default instead of returning revision requirements.
+- Accepting feature-shaped modules that never state who owns the write path.
+- Treating an API list as an interface contract without error, authorization, or compatibility semantics.
+- Demanding distributed-system machinery from an intentionally atomic system.
+- Accepting a technology choice with no alternatives, consequences, or Plan trace.
+- Letting score arithmetic override a failed hard gate.

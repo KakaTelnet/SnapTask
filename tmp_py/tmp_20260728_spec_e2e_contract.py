@@ -225,7 +225,7 @@ def main() -> int:
         assert case["plan_status"] == "通过: Approved"
         assert case["expected_review_status"] == "通过: Approved"
         assert case["required_generation_fragments"]
-        assert case["architecture_decisions"]
+        assert case["architecture_decision_blocks"]
         for fragment in required_decisions[str(case["id"])]:
             assert fragment in decisions, (
                 f"{case['id']}: missing confirmed decision {fragment!r}"
@@ -236,10 +236,9 @@ def main() -> int:
         assert "skills/spec-make/SKILL.md" in prompt
         assert str(case["aim"]) in prompt
         assert str(case["plan"]) in prompt
-        assert str(case["architecture_decisions"]) in prompt
-        for key, value in case.items():
-            if key.startswith("architecture_decisions_"):
-                assert str(value) in prompt
+        # Every ordered ledger block must reach the Maker prompt verbatim.
+        for block in case["architecture_decision_blocks"]:
+            assert str(block).strip() in prompt
         review_input = build_review_input(case, "# Spec Draft\nplaceholder")
         assert review_input["normative_decision_ledger"] == decisions
 
