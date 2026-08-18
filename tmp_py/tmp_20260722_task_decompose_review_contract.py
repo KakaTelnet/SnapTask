@@ -50,8 +50,8 @@ def validate_manifest(failures: list[str]) -> None:
         failures.append(f"fixture manifest: {error}")
         return
 
-    if len(cases) != 10:
-        failures.append(f"fixtures: expected 10 cases, got {len(cases)}")
+    if len(cases) != 11:
+        failures.append(f"fixtures: expected 11 cases, got {len(cases)}")
     ids = [str(case.get("id", "")) for case in cases]
     if len(ids) != len(set(ids)):
         failures.append("fixtures: ids must be unique")
@@ -59,7 +59,7 @@ def validate_manifest(failures: list[str]) -> None:
     expected_distribution = Counter(
         {
             "通过: Approved": 3,
-            "修订: Revision Required": 5,
+            "修订: Revision Required": 6,
             "驳回: Rejected": 2,
         }
     )
@@ -97,8 +97,8 @@ def validate_loaded_cases(failures: list[str]) -> None:
         failures.append(f"fixture loader: {error}")
         return
 
-    if len(cases) != 10:
-        failures.append(f"fixture loader: expected 10 cases, got {len(cases)}")
+    if len(cases) != 11:
+        failures.append(f"fixture loader: expected 11 cases, got {len(cases)}")
     upstream_states = {str(case.get("upstream_status", "")) for case in cases}
     expected_states = {
         "通过: Approved",
@@ -295,7 +295,7 @@ def main() -> int:
             print(f"- {failure}")
         return 1
 
-    print("TASK DECOMPOSE REVIEW CONTRACT PASS: 10 multi-format cases")
+    print("TASK DECOMPOSE REVIEW CONTRACT PASS: 11 multi-format cases")
     return 0
 
 

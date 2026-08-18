@@ -218,7 +218,7 @@ def review_case(
 
     if completed.returncode != 0:
         failures.append(format_codex_failure(completed.returncode, completed.stderr))
-    if not first_line.startswith("拆分审核结果:"):
+    if not first_line.startswith("审核结果:"):
         failures.append(f"first line {first_line!r} lacks decomposition review prefix")
     if expected_status not in first_line:
         failures.append(f"first line {first_line!r} does not contain {expected_status!r}")

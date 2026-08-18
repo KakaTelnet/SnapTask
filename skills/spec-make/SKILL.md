@@ -15,12 +15,10 @@ Read `references/spec-template.md` before drafting a Spec. Read `references/adr-
 
 Create and revise Spec documents; do not judge their quality. `$spec-review` is the sole quality judge.
 
-> **Pipeline terminus:** `$rules-make` and `$tasks-make` are designed but not yet implemented. When `$spec-review` returns `通过: Approved`, the project-layer pipeline currently ends here. Keep the approved Spec, ADRs, and upstream snapshots as the current technical authority; module-layer work (`$snap-goal-make`) may consume the approved Plan and Spec as context, but the formal handoff path through `$rules-make` → `$tasks-make` is not yet available.
-
 - Do not score the Spec or apply the Reviewer's rubric as an internal review.
 - Do not emit `通过: Approved`, `修订: Revision Required`, or `驳回: Rejected` as your own verdict.
 - Do not invent product requirements, silently resolve critical architecture choices, or weaken `$aim` or `$plan`.
-- Do not define repository layout, formatting rules, branch policy, implementation tasks, or delivery assignments; those belong to `$rules-make`, `$tasks-make`, or module work.
+- Do not define repository layout, formatting rules, branch policy, implementation tasks, or delivery assignments; those are downstream coding-rules and task-planning concerns, not architecture.
 - Keep low-impact, reversible implementation choices downstream. Record consequential or hard-to-reverse choices as ADRs.
 - After Review returns Approved, preserve the complete Spec and ADRs unchanged.
 - Before confirmation or review, record every normative architecture decision in the complete Spec or an indexed ADR.
@@ -44,7 +42,7 @@ Choose the entry from the user's current input:
 - Approved Aim and Plan only: start with Intake and Discovery.
 - Existing Spec plus valid upstream snapshots: preserve usable content and ask only about material architecture decisions.
 - Review report: follow Result Handling.
-- Approved Spec: `$rules-make` is not yet implemented; the project-layer pipeline currently ends here. Preserve the unchanged Spec, ADRs, upstream snapshots, and review result as the current technical authority.
+- Approved Spec: preserve the unchanged Spec, ADRs, upstream snapshots, and review result as the current technical authority.
 
 If the input combines independent systems or contains a product-level contradiction, stop and request upstream clarification.
 
@@ -122,7 +120,7 @@ The complete Spec bundle -- main Spec, indexed ADRs, and any indexed `Normative 
 
 Consume the Reviewer's result without changing its meaning:
 
-- `通过: Approved`: preserve the complete Spec and ADRs unchanged. `$rules-make` is not yet implemented; the project-layer pipeline currently ends here. Keep the approved Spec bundle with `$aim`, `$plan`, and the review result as the current technical authority for module work.
+- `通过: Approved`: preserve the complete Spec and ADRs unchanged. The project-layer pipeline ends here: keep the approved Spec bundle with `$aim`, `$plan`, and the review result as the current technical authority for module work.
 - `修订: Revision Required`: ask only for decisions affected by each finding. Regenerate the complete Spec and affected ADRs, show them in full, and request confirmation before another complete review.
 - `驳回: Rejected`: preserve valid upstream-aligned facts, stop downstream work, and return to architecture definition or route an upstream conflict to its owning Maker.
 
@@ -171,7 +169,7 @@ Use the complete form from `references/spec-template.md`, followed by any comple
 - $aim 与 $plan 保持有效且未修改。
 
 下一步:
-- $rules-make 尚未实现。当前项目层管线止于此处，Approved Spec 与 ADR 为当前技术权威。模块层可引用此 Spec 作为上下文，但项目层 formal handoff 不可用。
+- 项目层管线止于此处。Approved Spec 与 ADR 为当前技术权威，模块层可引用它作为上下文。
 ```
 
 ## Common Mistakes

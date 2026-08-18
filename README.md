@@ -1,6 +1,8 @@
 # SnapTask
 
-SnapTask is a Codex plugin that turns rough project intent into independently reviewed planning artifacts and verifiable AI-agent task cards. It prevents downstream work from silently weakening approved goals, product decisions, architecture contracts, or evidence requirements.
+SnapTask is a plugin for Codex and Claude Code that turns rough project intent into independently reviewed planning artifacts and verifiable AI-agent task cards. It prevents downstream work from silently weakening approved goals, product decisions, architecture contracts, or evidence requirements.
+
+Throughout the skill contracts, `$skill-name` is prose notation meaning "the skill-name skill". Invoke it as `$skill-name` in Codex and `/skill-name` in Claude Code.
 
 ## Workflows
 
@@ -37,7 +39,7 @@ Approved artifacts remain unchanged through handoff. Rejected artifacts stop the
 
 ## Use
 
-After this plugin is installed and enabled in Codex, invoke the skill matching the current stage. Typical starting prompts are:
+After this plugin is installed and enabled, invoke the skill matching the current stage. Typical starting prompts are:
 
 ```text
 Use $aim-make to turn this project idea into a complete Aim.

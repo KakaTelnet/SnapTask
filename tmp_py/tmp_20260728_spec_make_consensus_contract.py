@@ -43,13 +43,13 @@ def main() -> int:
     handoff_case = {
         "mode": "approved_handoff",
         "reject_maker_judgment": True,
-        "must_include": ["$rules-make"],
+        "must_include": ["当前技术权威"],
     }
     handoff_output = (
         "完整 Spec 与 ADR 保持不变。\n"
         "审核结果: 通过: Approved\n"
         "综合评分: 9/10\n"
-        "下一步: 交给 $rules-make。"
+        "下一步: 项目层管线止于此处，Approved Spec 与 ADR 为当前技术权威。"
     )
     assert validate_response(handoff_case, handoff_output) == []
 

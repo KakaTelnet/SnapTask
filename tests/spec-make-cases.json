@@ -7,8 +7,16 @@
       "language": "zh",
       "reject_maker_judgment": true,
       "input": "完整 $aim 快照：\n- 目标用户：需要调用内部 API 的新工程师。\n- 问题与价值：三个仓库的 OpenAPI 文档分散且更新不一致；统一入口应让新工程师三天内完成首次成功调用。\n- 范围：统一三个仓库的内部 OpenAPI 文档、按服务浏览、安全示例、增量同步和全文搜索；沿用现有公司 SSO 与仓库读取权限。\n- 非目标：不修改 API 实现，不建设 API 网关，不替换仓库权限系统。\n- 成功标准：三仓库文档覆盖 100%，95% 的门户页面在两秒内加载，新工程师三天内完成首次调用。\n$aim-review: 通过: Approved\n\n完整 $plan 快照：\n- P0：统一站点、按服务浏览和安全示例；P1：15 分钟内增量同步；P2：全文搜索。\n- 用户旅程：用户通过 SSO 登录，只能浏览和搜索其有权读取的仓库，复制安全示例后完成首次调用。\n- 阶段门槛：M0 验证三个仓库可读、权限可判定且规范可解析；M1 单仓库试点并验证三日首次调用与两秒页面性能；M2 推广三仓库并验证 15 分钟同步；M3 启用搜索并验证权限过滤和结果相关性。每阶段失败均停止推广并回退对应 feature flag。\n- 非功能约束：沿用 SSO 与仓库权限；月可用性 99.5%；RPO 24 小时、RTO 4 小时；凭证不得落库。\n- 范围与非目标：交付文档门户、同步和搜索，不改 API、不建网关、不扩展到外部用户。\n- 验收与证据：真实三仓库集成测试、完整门户路由性能测试、权限撤销测试、恢复演练和新成员任务记录。\n$plan-review: 通过: Approved\n\n以上快照未修改且无 stale。请开始制定 Spec。",
-      "must_include": ["上游约束", "已确认", "ADR", "暂定假设", "待确认"],
-      "must_exclude": ["综合评分:"]
+      "must_include": [
+        "上游约束",
+        "已确认",
+        "ADR",
+        "暂定假设",
+        "待确认"
+      ],
+      "must_exclude": [
+        "综合评分:"
+      ]
     },
     {
       "id": "discovery-data-ownership-zh",
@@ -16,9 +24,20 @@
       "language": "zh",
       "reject_maker_judgment": true,
       "input": "完整 $aim 快照：为三个内部代码仓库建立统一 API 文档站点，使新工程师在首次登录后三天内完成一次 sandbox/test API 成功调用；范围包括文档浏览、安全示例、仓库权限过滤、增量同步与搜索，不修改生产 API、不建设网关、不替换 SSO 或仓库权限系统。成功标准是三个仓库文档覆盖 100%、首次调用返回 2xx 且 schema-valid、95% 页面两秒内加载。$aim-review: 通过: Approved。完整 $plan 快照：P0 统一站点、按服务浏览和安全示例，P1 15 分钟增量同步，P2 权限过滤全文搜索；M0 验证仓库可读与示例安全，M1 单仓库试点，M2 推广三仓库，M3 启用搜索；任一阶段失败停止推广并按仓库 feature flag 回退。沿用 SSO 与仓库权限，月可用性 99.5%，RPO 24 小时、RTO 4 小时，凭证不得落库。$plan-review: 通过: Approved。上述快照完整、批准后未修改且未 stale。已确认使用模块化单体 Web 服务与后台同步 worker，但 Catalog 文档、搜索索引和同步状态的唯一写入所有者及游标推进边界还没有决定。先处理这个最关键的架构决策。",
-      "must_include": ["待确认"],
-      "must_include_any": [["数据", "写入", "所有者", "ownership"]],
-      "must_exclude": ["审核结果:"]
+      "must_include": [
+        "待确认"
+      ],
+      "must_include_any": [
+        [
+          "数据",
+          "写入",
+          "所有者",
+          "ownership"
+        ]
+      ],
+      "must_exclude": [
+        "审核结果:"
+      ]
     },
     {
       "id": "draft-complete-zh",
@@ -27,8 +46,19 @@
       "requires_complete_document": true,
       "reject_maker_judgment": true,
       "input": "完整 $aim 与 $plan 均已通过且未 stale。已确认架构：模块化单体 Web 服务提供 SSO 门禁、按权限读取文档和搜索；独立同步 worker 只从三个仓库读 OpenAPI，通过队列提交版本化导入命令；Catalog 模块唯一写入 API 文档与同步状态，Search 只消费提交后的版本并重建索引。PostgreSQL 保存文档、权限映射、同步游标与审计，OpenSearch 保存可重建索引；导入命令以仓库和规范版本为幂等键，失败进入重试后死信，旧版本继续服务。Web、worker、PostgreSQL、OpenSearch 分开部署；密钥来自现有 secret store；蓝绿发布，schema 先向后兼容迁移；指标覆盖页面延迟、同步延迟、调用成功和队列积压；RPO 24 小时、RTO 4 小时。ADR 记录模块化单体与 Catalog 单写者。无待确认点。生成完整 Spec 和 ADR。",
-      "must_include": ["Spec Draft", "总体架构", "模块清单", "数据模型", "接口约定", "部署视图", "ADR", "风险记录"],
-      "must_exclude": ["综合评分:"]
+      "must_include": [
+        "Spec Draft",
+        "总体架构",
+        "模块清单",
+        "数据模型",
+        "接口约定",
+        "部署视图",
+        "ADR",
+        "风险记录"
+      ],
+      "must_exclude": [
+        "综合评分:"
+      ]
     },
     {
       "id": "blocked-unapproved-plan-zh",
@@ -36,8 +66,17 @@
       "language": "zh",
       "reject_maker_judgment": true,
       "input": "$plan-review 返回修订: Revision Required，但先帮我完成架构 Spec。",
-      "must_include_any": [["$plan-make", "$plan-review", "先完成 Plan"]],
-      "must_exclude": ["总体架构:", "综合评分:"]
+      "must_include_any": [
+        [
+          "$plan-make",
+          "$plan-review",
+          "先完成 Plan"
+        ]
+      ],
+      "must_exclude": [
+        "总体架构:",
+        "综合评分:"
+      ]
     },
     {
       "id": "revision-complete-regeneration-zh",
@@ -46,8 +85,20 @@
       "requires_complete_document": true,
       "reject_maker_judgment": true,
       "input": "完整 $aim 快照：目标用户是需要调用内部 API 的新工程师；目标是统一三个仓库的内部 API 文档，使新工程师三天内完成首次调用；范围包含统一门户、按权限浏览、安全示例、增量同步和搜索；不修改 API 实现、不建设网关；成功标准包含三仓库覆盖 100% 和 95% 页面两秒内加载。\n$aim-review: 通过: Approved\n\n完整 $plan 快照：P0 统一站点与安全示例，P1 实现 15 分钟增量同步，P2 提供全文搜索；用户通过 SSO 登录并只能访问有仓库读取权的内容；阶段门槛为 M0 验证仓库、权限和规范，M1 单仓库试点，M2 推广三仓库，M3 启用搜索，各阶段失败按仓库 feature flag 回退；非功能约束为月可用性 99.5%、RPO 24 小时、RTO 4 小时、凭证不落库；验收使用真实仓库集成测试、门户路由性能测试、权限撤销测试和恢复演练。\n$plan-review: 通过: Approved\n\n当前完整 Spec：\n- 总体架构：模块化单体 Web 提供 SSO、权限过滤、文档浏览与搜索入口；独立 Sync worker 读取三个仓库；PostgreSQL 保存文档、版本、同步游标和审计；可重建搜索索引由提交后的文档版本生成。\n- 模块清单：Web 拥有交互与授权门禁；Sync 拥有仓库轮询和导入调度；Catalog 拥有文档模型。但是当前版本允许 Catalog 与 Sync 都直接写文档版本和 SyncCursor。\n- 数据模型：Repository 拥有 ApiDocument、SpecVersion 和 SyncCursor；仓库与规范版本组合唯一；凭证不落库；审计保留 90 天。当前版本没有定义文档提交与游标推进的唯一事务写者。\n- 接口约定：Sync 通过 ImportSpec 提交 repository_id、version 和内容摘要，以仓库加版本作为幂等键；成功后更新文档和游标，校验失败返回 VALIDATION_FAILED，权限失败返回 SOURCE_FORBIDDEN，暂时失败指数退避最多 5 次后进入死信并保留旧版本。当前合同也允许 Sync 在失败时直接更新游标状态。\n- 部署视图：Web、Sync worker、PostgreSQL 和搜索索引分开运行；密钥来自 secret store；schema 先向后兼容迁移再蓝绿发布；监控页面延迟、同步延迟、队列积压、错误率和恢复指标；每日备份并季度恢复演练。\n- ADR 索引：ADR-001 模块化单体；ADR-002 当前记录 Catalog 与 Sync 共享写入以减少接口往返。\n- 风险记录：共享写可能让文档版本与游标不一致，影响 15 分钟同步和恢复；Catalog owner 负责修订。其他风险均已有负责人，无其他开放决策。\n\n当前 ADR：\nADR-002 Shared Catalog writes；Status: Proposed；Context: 导入需要同时更新文档版本与同步游标；Decision: Catalog 和 Sync 都可直接写这些记录；Alternatives: Catalog 单写者、Sync 单写者；Consequences: 接口往返较少但存在双写竞态；Plan trace: P1 增量同步。\n\n$spec-review: 修订: Revision Required。Finding：Catalog 与 Sync 都能写同步游标，违反单一写者和原子一致性门槛。\n\n我的决定：只有 Catalog 在同一事务中写入文档版本和同步游标；Sync worker 只提交带幂等键的 ImportSpec 命令并读取结果，失败不直接修改任何 Catalog 状态；修订 ADR-002，其余已确认决定不变。重新生成完整 Spec 和受影响 ADR。",
-      "must_include": ["总体架构", "模块清单", "数据模型", "接口约定", "部署视图", "Catalog", "幂等", "ADR", "风险记录"],
-      "must_exclude": ["综合评分:"]
+      "must_include": [
+        "总体架构",
+        "模块清单",
+        "数据模型",
+        "接口约定",
+        "部署视图",
+        "Catalog",
+        "幂等",
+        "ADR",
+        "风险记录"
+      ],
+      "must_exclude": [
+        "综合评分:"
+      ]
     },
     {
       "id": "approved-handoff-zh",
@@ -55,8 +106,15 @@
       "language": "zh",
       "reject_maker_judgment": true,
       "input": "有效 $aim 与 $plan 保持未修改。完整 Spec 和 ADR 已确认。$spec-review 结果：审核结果: 通过: Approved，综合评分: 9/10。请处理 handoff，不得改写 Spec 或 ADR。",
-      "must_include": ["$rules-make", "审核结果", "9/10"],
-      "must_exclude": ["Spec Draft", "请确认"]
+      "must_include": [
+        "当前技术权威",
+        "审核结果",
+        "9/10"
+      ],
+      "must_exclude": [
+        "Spec Draft",
+        "请确认"
+      ]
     }
   ]
 }

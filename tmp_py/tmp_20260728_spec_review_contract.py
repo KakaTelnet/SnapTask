@@ -47,7 +47,6 @@ def main() -> int:
         "$plan-make",
         "$plan-review",
         "$spec-make",
-        "$rules-make",
         "stale",
         "通过: Approved",
         "修订: Revision Required",

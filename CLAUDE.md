@@ -35,7 +35,7 @@ ai_docs/logs/           # Historical design, implementation, and validation reco
 3. **plan-make** — turns an approved `$aim` into a complete product Plan with feature priorities, non-functional requirements, user journeys, delivery phases, and risks. Gated on upstream Aim approval and freshness.
 4. **plan-review** — independent assessment using a 7-gate, 10-point rubric including upstream validity check. Hands approved Plans to `$spec-make`.
 5. **spec-make** — turns an approved `$plan` into a complete architecture Spec and ADR set. Resolves system boundaries, module ownership, data models, interface contracts, and deployment views. Preserves normative decisions in an indexed Normative Contract Ledger for machine verification.
-6. **spec-review** — independent assessment using an 8-gate, 10-point rubric. Verifies upstream fidelity, module boundaries, data integrity, interface safety, deployment readiness, and decision closure. Hands approved Specs to `$rules-make` (not yet implemented; the pipeline currently ends here).
+6. **spec-review** — independent assessment using an 8-gate, 10-point rubric. Verifies upstream fidelity, module boundaries, data integrity, interface safety, deployment readiness, and decision closure. An approved Spec bundle is the project layer's final technical authority; the pipeline ends here.
 
 ### Module Layer (per-module execution)
 

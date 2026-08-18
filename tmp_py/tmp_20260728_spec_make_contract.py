@@ -48,7 +48,6 @@ def main() -> int:
         "$plan",
         "$plan-review",
         "$spec-review",
-        "$rules-make",
         "complete Spec",
         "Do not score",
         "sole normative contract",

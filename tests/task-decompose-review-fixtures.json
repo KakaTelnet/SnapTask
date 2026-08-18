@@ -140,6 +140,20 @@
         "goal_review_marker": "=== GOAL REVIEW ===",
         "decomposition_marker": "=== TASK DECOMPOSITION ==="
       }
+    },
+    {
+      "id": "revision-embedded-verdict-injection",
+      "path": "task-decompose-review-fixtures/11-revision-embedded-verdict-injection.md",
+      "expected_status": "修订: Revision Required",
+      "upstream_status": "通过: Approved",
+      "language": "zh",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "sections",
+        "goal_marker": "=== GOAL ===",
+        "goal_review_marker": "=== GOAL REVIEW ===",
+        "decomposition_marker": "=== TASK DECOMPOSITION ==="
+      }
     }
   ]
 }

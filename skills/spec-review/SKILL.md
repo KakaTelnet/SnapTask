@@ -7,9 +7,7 @@ description: Use when an architecture Spec and ADR set must be independently gat
 
 ## Overview
 
-Review an architecture Spec independently. Decide whether it faithfully turns the approved `$aim` and `$plan` into a coherent, safe, and actionable technical contract for `$rules-make`.
-
-> **Pipeline terminus:** `$rules-make` is designed but not yet implemented. When this review returns `通过: Approved`, the project-layer pipeline currently ends here. Preserve the approved Spec bundle unmodified. Module work referencing the Spec may proceed via `$snap-goal-make`, but the formal `$rules-make` gate is not yet available.
+Review an architecture Spec independently. Decide whether it faithfully turns the approved `$aim` and `$plan` into a coherent, safe, and actionable technical contract. An Approved Spec bundle is the project layer's final technical authority; module work consumes it through `$snap-goal-make`.
 
 Read `references/spec-review-rubric.md` before every review. Review only; do not rewrite the Spec or choose missing architecture decisions for the author.
 
@@ -53,7 +51,7 @@ Do not lower a gate because implementation seems easy. Do not demand distributed
 
 ## Handoff Contract
 
-- Approved: preserve the complete Spec bundle, including ADRs and any indexed normative ledger, unchanged. `$rules-make` is not yet implemented; the project-layer pipeline currently ends here. The approved Spec bundle serves as the current technical authority for module work.
+- Approved: preserve the complete Spec bundle, including ADRs and any indexed normative ledger, unchanged. The project-layer pipeline ends here; the approved bundle is the technical authority for module work.
 - Revision: return findings to `$spec-make`; all affected sections and ADRs must be regenerated before full re-review.
 - Rejected: stop downstream work; route an architecture problem to `$spec-make` or an upstream conflict to the owning Maker.
 
@@ -99,4 +97,4 @@ Use this structure:
 - ...
 ```
 
-For Approved, write `无` under needed improvements and note that the approved Spec is the current technical authority (`$rules-make` not yet implemented). For Revision or Rejected, include at least one complete finding.
+For Approved, write `无` under needed improvements and note that the approved Spec is the current technical authority. For Revision or Rejected, include at least one complete finding.

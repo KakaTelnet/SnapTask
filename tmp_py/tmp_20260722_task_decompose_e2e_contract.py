@@ -29,7 +29,9 @@ class TaskDecomposeE2EContract(unittest.TestCase):
         self.assertIn("Goal Review artifact", prompt)
         self.assertIn("Create final cards.", prompt)
         self.assertNotIn("expected_review_status", prompt)
-        self.assertNotIn("拆分审核结果", prompt)
+        # The generation prompt must not leak the verdict the Reviewer is expected
+        # to reach. This case supplies no goal_review, so the value must be absent.
+        self.assertNotIn(case["expected_review_status"], prompt)
 
     def test_generated_output_checks_required_and_forbidden_fragments(self) -> None:
         """A generated result should fail on missing or prohibited mode evidence."""
