@@ -1,6 +1,6 @@
 ---
-name: task-decompose-review
-description: Use when a task-decompose result, task-card set, dispatch plan, or Goal-to-task handoff must be independently reviewed before execution or automated evaluation.
+name: snap-task-decompose-review
+description: Use when a snap-task-decompose result, task-card set, dispatch plan, or Goal-to-task handoff must be independently reviewed before execution or automated evaluation.
 ---
 
 # Task Decompose Review
@@ -90,4 +90,4 @@ Preserve card IDs and upstream wording when citing evidence. Do not rewrite the 
 
 ## Handoff Contract
 
-For `通过: Approved`, preserve the reviewed Goal, Goal Review result, decomposition, review verdict, and Acceptance-to-task map as the execution handoff. For `修订: Revision Required`, return the smallest required changes to `$task-decompose`. For `驳回: Rejected`, return to `$snap-goal-make` or the Goal author when the upstream Goal is invalid; otherwise request a new decomposition without weakening the Goal.
+For `通过: Approved`, preserve the reviewed Goal, Goal Review result, decomposition, review verdict, and Acceptance-to-task map as the execution handoff. For `修订: Revision Required`, return the smallest required changes to `$snap-task-decompose`. For `驳回: Rejected`, return to `$snap-goal-make` or the Goal author when the upstream Goal is invalid; otherwise request a new decomposition without weakening the Goal.

@@ -1,6 +1,6 @@
 ---
-name: spec-make
-description: Use when a complete approved product Plan must be converted into an architecture Spec and ADR set, or when spec-review findings require focused revision before project rules are defined.
+name: snap-spec-make
+description: Use when a complete approved product Plan must be converted into an architecture Spec and ADR set, or when snap-spec-review findings require focused revision before project rules are defined.
 ---
 
 # Spec Make
@@ -13,7 +13,7 @@ Read `references/spec-template.md` before drafting a Spec. Read `references/adr-
 
 ## Core Boundary
 
-Create and revise Spec documents; do not judge their quality. `$spec-review` is the sole quality judge.
+Create and revise Spec documents; do not judge their quality. `$snap-spec-review` is the sole quality judge.
 
 - Do not score the Spec or apply the Reviewer's rubric as an internal review.
 - Do not emit `通过: Approved`, `修订: Revision Required`, or `驳回: Rejected` as your own verdict.
@@ -89,7 +89,7 @@ When all architecture dimensions are sufficiently resolved, generate one complet
 
 ## Review Handoff
 
-After user confirmation, hand the complete Spec and ADRs unchanged to `$spec-review`. The handoff contains only:
+After user confirmation, hand the complete Spec and ADRs unchanged to `$snap-spec-review`. The handoff contains only:
 
 1. The immutable approved `$aim` and `$plan` snapshots with their review results.
 2. The confirmed complete Spec, every indexed ADR, and any indexed `Normative Contract Ledger` verbatim.

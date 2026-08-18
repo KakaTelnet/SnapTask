@@ -9,19 +9,19 @@ Throughout the skill contracts, `$skill-name` is prose notation meaning "the ski
 ### Project planning
 
 ```text
-$aim-make -> $aim-review -> $plan-make -> $plan-review -> $spec-make -> $spec-review
+$aim-make -> $aim-review -> $plan-make -> $plan-review -> $snap-spec-make -> $snap-spec-review
 ```
 
 - Aim defines users, value, boundaries, and success criteria.
 - Plan defines priorities, journeys, delivery phases, non-functional requirements, and risks.
 - Spec defines architecture, module and data ownership, interfaces, deployment, and ADRs.
 
-The project pipeline currently ends at `$spec-review`. The planned Rules and Tasks skill pairs are not implemented.
+The project pipeline currently ends at `$snap-spec-review`. The planned Rules and Tasks skill pairs are not implemented.
 
 ### Module execution
 
 ```text
-$snap-goal-make -> $snap-goal-review -> $task-decompose -> $task-decompose-review
+$snap-goal-make -> $snap-goal-review -> $snap-task-decompose -> $snap-task-decompose-review
 ```
 
 - Goal turns a concrete intent into an outcome or bounded investigation with acceptance evidence.
@@ -44,7 +44,7 @@ After this plugin is installed and enabled, invoke the skill matching the curren
 ```text
 Use $aim-make to turn this project idea into a complete Aim.
 Use $snap-goal-make to turn this module request into a verifiable Goal.
-Use $task-decompose to turn this approved Goal into task cards.
+Use $snap-task-decompose to turn this approved Goal into task cards.
 ```
 
 This repository does not currently document a public marketplace installation command. Development-only temporary marketplace paths are not supported installation instructions.

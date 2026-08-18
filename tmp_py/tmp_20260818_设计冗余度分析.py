@@ -14,9 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "skills"
 
-MAKERS = ["aim-make", "plan-make", "spec-make", "snap-goal-make"]
-REVIEWERS = ["aim-review", "plan-review", "spec-review", "snap-goal-review",
-             "task-decompose-review"]
+MAKERS = ["aim-make", "plan-make", "snap-spec-make", "snap-goal-make"]
+REVIEWERS = ["aim-review", "plan-review", "snap-spec-review", "snap-goal-review",
+             "snap-task-decompose-review"]
 
 
 def load(name: str) -> str:

@@ -39,7 +39,7 @@ Choose the entry from the user's current input:
 - Approved Aim only: start with Intake and Discovery.
 - Existing Plan draft plus valid `$aim`: preserve usable content and ask only about decisions that materially affect the plan.
 - Review report: follow Result Handling.
-- Approved Plan: hand the unchanged Plan and review result to `$spec-make`.
+- Approved Plan: hand the unchanged Plan and review result to `$snap-spec-make`.
 
 If the input combines independent products or contradicts the approved Aim, stop and request upstream clarification.
 
@@ -91,7 +91,7 @@ The complete plan is the sole normative contract. Do not include hidden decision
 
 Consume the Reviewer's existing result without changing its meaning:
 
-- `通过: Approved`: preserve the complete plan unchanged and hand it, `$aim`, and the review result to `$spec-make`.
+- `通过: Approved`: preserve the complete plan unchanged and hand it, `$aim`, and the review result to `$snap-spec-make`.
 - `修订: Revision Required`: use each finding to ask only for affected decisions. Then regenerate the complete plan, show it in full, and request user confirmation before another complete review.
 - `驳回: Rejected`: preserve valid Aim-aligned facts, stop downstream work, and return to defining the plan or route an Aim conflict to `$aim-make`.
 
@@ -148,7 +148,7 @@ Use the complete form from `references/plan-template.md`, then ask for confirmat
 - $aim 保持有效且未修改。
 
 下一步:
-- 交给 $spec-make。
+- 交给 $snap-spec-make。
 ```
 
 ## Common Mistakes

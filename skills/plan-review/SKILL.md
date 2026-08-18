@@ -7,7 +7,7 @@ description: Use when a product plan or plan.md must be independently assessed a
 
 ## Overview
 
-Review a product plan independently. Decide whether it faithfully expands the approved `$aim` into a complete, coherent, and actionable product direction for `$spec-make`.
+Review a product plan independently. Decide whether it faithfully expands the approved `$aim` into a complete, coherent, and actionable product direction for `$snap-spec-make`.
 
 ## Core Rule
 
@@ -44,7 +44,7 @@ Treat the approved `$aim` as immutable. Any Plan that contradicts or silently we
 
 ## Handoff Contract
 
-- `通过: Approved`: hand the unchanged Plan, `$aim`, and review result to `$spec-make`.
+- `通过: Approved`: hand the unchanged Plan, `$aim`, and review result to `$snap-spec-make`.
 - `修订: Revision Required`: return findings to `$plan-make`.
 - `驳回: Rejected`: stop architecture work; return Plan-definition problems to `$plan-make` and Aim contradictions to `$aim-make` / `$aim-review`.
 - Never upgrade a result during handoff or silently weaken priority, boundaries, success criteria, security, or unresolved risks.
@@ -94,7 +94,7 @@ Respond in the user's language and use this order. Preserve the three bilingual 
 - <one action>
 ```
 
-For Approved, write `无` under needed improvements and route to `$spec-make`. For Revision or Rejected, include at least one complete finding.
+For Approved, write `无` under needed improvements and route to `$snap-spec-make`. For Revision or Rejected, include at least one complete finding.
 
 ## Common Mistakes
 

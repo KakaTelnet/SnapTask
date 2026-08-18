@@ -58,10 +58,10 @@ SKILLS = [
     "plan-review",
     "snap-goal-make",
     "snap-goal-review",
-    "spec-make",
-    "spec-review",
-    "task-decompose",
-    "task-decompose-review",
+    "snap-spec-make",
+    "snap-spec-review",
+    "snap-task-decompose",
+    "snap-task-decompose-review",
 ]
 
 

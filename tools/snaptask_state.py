@@ -54,6 +54,9 @@ ARTIFACTS: dict[str, dict] = {
 }
 
 # Stage name -> the artifact it acts on and the role it acts in.
+# Stages and artifacts are pipeline positions, not skills, so they carry no
+# `snap-` prefix. The tool builds `$snap-<artifact>-<role>` when it needs to
+# name the skill a user should run next.
 STAGES: dict[str, dict] = {
     "scope-make": {"artifact": "scope", "role": "maker"},
     "scope-review": {"artifact": "scope", "role": "reviewer"},

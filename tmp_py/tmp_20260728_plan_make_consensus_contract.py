@@ -41,13 +41,13 @@ def main() -> int:
     handoff_case = {
         "mode": "approved_handoff",
         "reject_maker_judgment": True,
-        "must_include": ["$spec-make"],
+        "must_include": ["$snap-spec-make"],
     }
     handoff_output = (
         "完整 Plan 保持不变。\n"
         "审核结果: 通过: Approved\n"
         "综合评分: 9/10\n"
-        "下一步: 交给 $spec-make。"
+        "下一步: 交给 $snap-spec-make。"
     )
     assert validate_response(handoff_case, handoff_output) == []
 

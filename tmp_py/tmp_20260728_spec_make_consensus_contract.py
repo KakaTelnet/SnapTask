@@ -59,7 +59,7 @@ def main() -> int:
         "架构审核结果: 通过: Approved\n待确认: 数据所有权。",
     )
     assert any("maker emitted verdict marker" in item for item in failures)
-    print("OK: spec-make strict-majority consensus valid")
+    print("OK: snap-spec-make strict-majority consensus valid")
     return 0
 
 

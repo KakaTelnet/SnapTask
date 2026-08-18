@@ -1,5 +1,5 @@
 ---
-name: spec-review
+name: snap-spec-review
 description: Use when an architecture Spec and ADR set must be independently gated for upstream fidelity, module and data ownership, interface safety, deployment readiness, and handoff quality before project rules are defined.
 ---
 
@@ -56,8 +56,8 @@ Do not lower a gate because implementation seems easy. Do not demand distributed
 ## Handoff Contract
 
 - Approved: preserve the complete Spec bundle, including ADRs and any indexed normative ledger, unchanged. The project-layer pipeline ends here; the approved bundle is the technical authority for module work.
-- Revision: return findings to `$spec-make`; all affected sections and ADRs must be regenerated before full re-review.
-- Rejected: stop downstream work; route an architecture problem to `$spec-make` or an upstream conflict to the owning Maker.
+- Revision: return findings to `$snap-spec-make`; all affected sections and ADRs must be regenerated before full re-review.
+- Rejected: stop downstream work; route an architecture problem to `$snap-spec-make` or an upstream conflict to the owning Maker.
 
 Do not edit an Approved artifact during handoff.
 

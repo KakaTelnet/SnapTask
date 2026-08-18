@@ -1,5 +1,5 @@
 ---
-name: task-decompose
+name: snap-task-decompose
 description: Use when broad software or product work must be split into AI-ready task cards, parallel or serial execution boundaries, dispatch prompts, review checkpoints, or integration decisions.
 ---
 
@@ -9,7 +9,7 @@ Use this skill to guide a conversation that turns a broad initiative into low-co
 
 ## Core Boundary
 
-Create and revise decompositions; do not judge their quality. `$task-decompose-review` is the sole quality judge.
+Create and revise decompositions; do not judge their quality. `$snap-task-decompose-review` is the sole quality judge.
 
 - Do not score your own decomposition or apply the Reviewer's rubric as an internal review.
 - Do not emit `通过: Approved`, `修订: Revision Required`, or `驳回: Rejected` as your own verdict.

@@ -91,7 +91,7 @@ Required improvements:
    Required change: Define stable errors and retry behavior.
 
 Next step:
-- Return findings to $spec-make.
+- Return findings to $snap-spec-make.
 """
     failures = validate_response(
         {"expected_status": "修订: Revision Required"},
@@ -100,7 +100,7 @@ Next step:
         stderr="",
     )
     assert failures == [], failures
-    print("OK: spec-review strict-majority consensus valid")
+    print("OK: snap-spec-review strict-majority consensus valid")
     return 0
 
 

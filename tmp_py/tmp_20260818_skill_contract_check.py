@@ -122,7 +122,7 @@ SPEC: dict[str, dict] = {
             "cli_flags": ['--ids', '--list', '--repeat'],
         },
     },
-    "spec-make": {
+    "snap-spec-make": {
         "role": "maker",
         "references": ["spec-template.md", "adr-template.md"],
         "template": (
@@ -141,7 +141,7 @@ SPEC: dict[str, dict] = {
             "cli_flags": ['--ids', '--list', '--repeat'],
         },
     },
-    "spec-review": {
+    "snap-spec-review": {
         "role": "reviewer",
         "references": ["spec-review-rubric.md"],
         "cases": {
@@ -190,14 +190,14 @@ SPEC: dict[str, dict] = {
             "distribution": {"通过: Approved": 3, "修订: Revision Required": 5, "驳回: Rejected": 2},
         },
     },
-    "task-decompose": {
+    "snap-task-decompose": {
         "role": "maker",
         "references": ["task-card.md"],
-        # task-decompose is mode-driven rather than draft/confirm driven, so it
+        # snap-task-decompose is mode-driven rather than draft/confirm driven, so it
         # does not share the Maker section set.
         "sections": ("Core Rule", "Goal Handoff", "Mode Selection", "Output Shapes"),
     },
-    "task-decompose-review": {
+    "snap-task-decompose-review": {
         "role": "reviewer",
         "references": ["review-rubric.md"],
         "cases": {

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spec Make"
+  short_description: "Turn approved plans into complete architecture specs"
+  default_prompt: "Use $snap-spec-make to turn this approved plan into a complete architecture spec, then hand it to $snap-spec-review."

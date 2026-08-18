@@ -290,7 +290,7 @@ def run_self_tests() -> int:
     handoff_goal = str(handoff_case["goal_text"])
     handoff_response = (
         f"{handoff_goal}\n\n审核结果与证据要求:\n通过: Approved。\n\n"
-        "下一步:\n- 交给 $task-decompose。"
+        "下一步:\n- 交给 $snap-task-decompose。"
     )
     checks.extend([
         ("accepts exact handoff Goal", handoff_response, handoff_case, True),

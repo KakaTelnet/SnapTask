@@ -4,8 +4,8 @@
 
 - This plugin has no build or package-manager step. `.codex-plugin/plugin.json` and `.claude-plugin/plugin.json` expose the same ten skills from `skills/`.
 - `$skill-name` inside a SKILL.md is prose notation meaning "the skill-name skill", not a literal command. Invoke it as `$skill-name` in Codex and `/skill-name` in Claude Code.
-- The project pipeline is `aim-make -> aim-review -> plan-make -> plan-review -> spec-make -> spec-review`; it currently stops at `spec-review` because `rules-make` and `tasks-make` are not implemented.
-- The module pipeline is `snap-goal-make -> snap-goal-review -> task-decompose -> task-decompose-review`.
+- The project pipeline is `aim-make -> aim-review -> plan-make -> plan-review -> snap-spec-make -> snap-spec-review`; it currently stops at `snap-spec-review` because `rules-make` and `tasks-make` are not implemented.
+- The module pipeline is `snap-goal-make -> snap-goal-review -> snap-task-decompose -> snap-task-decompose-review`.
 - Each skill owns its behavior in `skills/<name>/SKILL.md`, launcher metadata in `agents/openai.yaml`, and templates or rubrics in `references/`. Do not create hidden cross-skill reference dependencies.
 - Maker and Reviewer roles are intentionally separate: Makers never score their own artifact, Reviewers never rewrite it, and approved Aim, Plan, Spec/ADR, and Goal snapshots remain unchanged through handoff.
 - Preserve the verdict labels exactly: `通过: Approved`, `修订: Revision Required`, and `驳回: Rejected`.
