@@ -30,6 +30,8 @@ CONTRACTS = [
     # One data-driven structural check covers all ten skills, their references,
     # templates, case corpora, fixture loaders, and harness APIs.
     "tmp_py/tmp_20260818_skill_contract_check.py",
+    # The pipeline state layer: tamper detection, per-part staleness, gate logic.
+    "tmp_py/tmp_20260818_snaptask_state_contract.py",
     # These unit-test harness Python (consensus arithmetic, prompt building),
     # not skill prose, so they stay separate.
     "tmp_py/tmp_20260721_goal_review_consensus_contract.py",
