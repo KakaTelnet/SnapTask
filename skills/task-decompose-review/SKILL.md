@@ -54,7 +54,7 @@ Use the verdicts as follows:
 - `修订: Revision Required`: the upstream state permits progress, but the output has locally repairable coverage, boundary, dependency, conflict, or verification gaps.
 - `驳回: Rejected`: the output bypasses the upstream gate, materially weakens the Goal, introduces unsafe authority, or is fundamentally unrelated to the requested outcome.
 
-## Required Output
+## Output Contract
 
 Output these sections in order:
 

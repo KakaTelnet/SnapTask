@@ -1,6 +1,6 @@
 # Goal Review Rubric
 
-Apply the hard gates first, then score all six dimensions from 0 to 2.
+Apply the hard gates first, then score all five dimensions from 0 to 2.
 
 ## Hard Gates
 
@@ -43,15 +43,16 @@ Score each dimension:
 - `2`: clear, consistent, observable, and actionable.
 
 1. **Outcome clarity**: target, final state or bounded inquiry, and value or problem context when needed for decisions.
-2. **Verifiability**: objective acceptance conditions and precise completion judgment.
-3. **Evidence quality**: concrete evidence mapped one-to-one to acceptance.
-4. **Boundary clarity**: scope, non-goals, authority, source-of-truth priority, and conflict handling.
-5. **Risk control**: invariants, Trade-off priority, limits, no-progress rule, and escalation.
-6. **Completeness visibility**: assumptions, unknowns, and all five remaining-work categories can be reported.
+2. **Verifiability and evidence**: objective acceptance conditions, precise completion judgment, and concrete evidence mapped one-to-one to each condition.
+3. **Boundary clarity**: scope, non-goals, authority, source-of-truth priority, and conflict handling.
+4. **Risk control**: invariants, Trade-off priority, limits, no-progress rule, and escalation.
+5. **Completeness visibility**: assumptions, unknowns, and all five remaining-work categories can be reported.
+
+Maximum score: 10.
 
 ## Result Selection
 
-- `通过: Approved`: score 10-12, all eight hard gates are `已满足`, and no unresolved contradiction or unsafe authority gap remains.
+- `通过: Approved`: score 8-10, all eight hard gates are `已满足`, and no unresolved contradiction or unsafe authority gap remains.
 - `修订: Revision Required`: the intended result is usable, but one or more correctable gaps prevent approval.
 - `驳回: Rejected`: no observable outcome or bounded inquiry exists; no usable acceptance basis exists; the Goal is internally impossible or unsafe; or a valid review would require inventing the Goal.
 

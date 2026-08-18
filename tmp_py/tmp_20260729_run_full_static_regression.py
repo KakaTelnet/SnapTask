@@ -27,22 +27,18 @@ def find_quick_validate() -> Path | None:
     return next((p for p in QUICK_VALIDATE_CANDIDATES if p.is_file()), None)
 
 CONTRACTS = [
-    "tmp_py/tmp_20260715_goal_make_contract.py",
-    "tmp_py/tmp_20260715_goal_review_contract.py",
+    # One data-driven structural check covers all ten skills, their references,
+    # templates, case corpora, fixture loaders, and harness APIs.
+    "tmp_py/tmp_20260818_skill_contract_check.py",
+    # These unit-test harness Python (consensus arithmetic, prompt building),
+    # not skill prose, so they stay separate.
     "tmp_py/tmp_20260721_goal_review_consensus_contract.py",
-    "tmp_py/tmp_20260722_task_decompose_review_contract.py",
     "tmp_py/tmp_20260722_task_decompose_review_consensus_contract.py",
     "tmp_py/tmp_20260722_task_decompose_e2e_contract.py",
-    "tmp_py/tmp_20260724_aim_make_contract.py",
-    "tmp_py/tmp_20260724_aim_review_contract.py",
-    "tmp_py/tmp_20260727_plan_make_contract.py",
     "tmp_py/tmp_20260728_plan_make_consensus_contract.py",
-    "tmp_py/tmp_20260727_plan_review_contract.py",
     "tmp_py/tmp_20260727_plan_review_consensus_contract.py",
     "tmp_py/tmp_20260727_plan_e2e_contract.py",
-    "tmp_py/tmp_20260728_spec_make_contract.py",
     "tmp_py/tmp_20260728_spec_make_consensus_contract.py",
-    "tmp_py/tmp_20260728_spec_review_contract.py",
     "tmp_py/tmp_20260728_spec_review_consensus_contract.py",
     "tmp_py/tmp_20260728_spec_e2e_contract.py",
 ]

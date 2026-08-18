@@ -54,7 +54,7 @@ Respond in the user's language and use this order. Preserve the three bilingual 
 
 ```text
 审核结果: 通过: Approved | 修订: Revision Required | 驳回: Rejected
-综合评分: N/12
+综合评分: N/10
 
 总体判断:
 <one concise paragraph>

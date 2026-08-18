@@ -60,20 +60,19 @@ Score each dimension from 0 to 2:
 | Dimension | 0 | 1 | 2 |
 |---|---|---|---|
 | Outcome clarity | Wrong mode or unclear result | Mostly clear with ambiguity | Correct mode and explicit system outcome |
-| Coverage traceability | Major acceptance gaps | Partial mapping | Complete Acceptance-to-task map |
+| Coverage and verification | Major acceptance gaps, or subjective and circular proof | Partial mapping or mixed specificity | Complete Acceptance-to-task map with concrete independent verification exits |
 | Boundary safety | Goal weakened or bypassed | Boundaries incomplete | Scope, invariants, and authority preserved |
 | Execution design | Coupled or role-only split | Some workable cards with conflict | Stable contracts and low-conflict task units |
-| Evidence quality | Subjective or circular | Mixed specificity | Concrete independent verification exits |
 | Completion visibility | Hidden state or risk | Partial visibility | Integration, gaps, risks, and next action explicit |
 
-Maximum score: 12.
+Maximum score: 10.
 
 ## Verdict Decision
 
 Use `通过: Approved` only when:
 
 - all eight hard gates pass;
-- total score is 10-12;
+- total score is 8-10;
 - no unresolved contradiction or unsafe authority remains.
 
 Use `修订: Revision Required` when the behavior is relevant and safe to revise, but at least one locally repairable hard gate fails or the score is below 10.

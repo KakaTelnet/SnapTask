@@ -7,6 +7,14 @@ description: Use when broad software or product work must be split into AI-ready
 
 Use this skill to guide a conversation that turns a broad initiative into low-conflict, independently verifiable task units for AI agents, then keeps those cards useful through dispatch, review, integration, and follow-up loops. Do not split by human job titles first. Split by cognitive isolation, stable contracts, conflict radius, invariants, and verification exits.
 
+## Core Boundary
+
+Create and revise decompositions; do not judge their quality. `$task-decompose-review` is the sole quality judge.
+
+- Do not score your own decomposition or apply the Reviewer's rubric as an internal review.
+- Do not emit `通过: Approved`, `修订: Revision Required`, or `驳回: Rejected` as your own verdict.
+- Never weaken the Goal's boundaries, invariants, evidence requirements, source priorities, or stop rules.
+
 ## Core Rule
 
 Prefer this framing:

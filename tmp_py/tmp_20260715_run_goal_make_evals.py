@@ -280,7 +280,7 @@ def run_self_tests() -> int:
         ("accepts complete Goal", complete_goal, complete_case, True),
         ("rejects missing canonical heading", complete_goal.replace("Goal:\ncontent\n\n", ""), complete_case, False),
         ("rejects score verdict", f"{complete_goal}\n\nScore: 9/10", complete_case, False),
-        ("rejects non-decimal score verdict", f"{complete_goal}\n\nOverall score: 9/12", complete_case, False),
+        ("rejects non-decimal score verdict", f"{complete_goal}\n\nOverall score: 9/10", complete_case, False),
         ("rejects review-result verdict", f"{complete_goal}\n\nReview result: Approved", complete_case, False),
     ]
     handoff_case = next(
