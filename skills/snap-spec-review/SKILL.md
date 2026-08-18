@@ -25,12 +25,11 @@ When the Spec indexes a `Normative Contract Ledger`, require that ledger verbati
 
 Before scoring:
 
-1. Require the complete `$aim` snapshot and its `通过: Approved` result.
-2. Require the complete `$plan` snapshot and its `通过: Approved` result.
-3. Require the complete Spec, every ADR named in its index, and every `Normative Contract Ledger` named by the Spec.
-4. Check for a `stale` marker or evidence that Aim or Plan changed after approval.
+1. Require the complete approved Scope — both the `$aim` part and the `$plan` part — and its single `通过: Approved` result from `$snap-scope-review`.
+2. Require the complete Spec, every ADR named in its index, and every `Normative Contract Ledger` named by the Spec.
+3. Check which Scope parts are marked stale. Staleness is reported per part, so re-verify the gates that read the part that moved rather than restarting the whole review.
 
-If an upstream artifact is missing, unapproved, or stale, do not approve the Spec. Return `修订: Revision Required` and route Aim issues to their owning Maker and Reviewer or Plan issues to `$plan-make` and `$plan-review`. If Aim or Plan is explicitly Rejected, stop the pipeline.
+If an upstream artifact is missing, unapproved, or stale, do not approve the Spec. Return `修订: Revision Required` and route Scope issues to `$snap-scope-make` and `$snap-scope-review`, naming the affected part. If the Scope is explicitly Rejected, stop the pipeline.
 
 Treat supplied approved snapshots as immutable. Do not use unrelated repository material as hidden authority.
 

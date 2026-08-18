@@ -221,8 +221,8 @@ def main() -> int:
     }
     for case in cases:
         decisions = combined_architecture_decisions(case)
-        assert case["aim_status"] == "通过: Approved"
-        assert case["plan_status"] == "通过: Approved"
+        assert case["scope_status"] == "通过: Approved"
+        assert case["stale_parts"] == []
         assert case["expected_review_status"] == "通过: Approved"
         assert case["required_generation_fragments"]
         assert case["architecture_decision_blocks"]

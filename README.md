@@ -9,7 +9,7 @@ Throughout the skill contracts, `$skill-name` is prose notation meaning "the ski
 ### Project planning
 
 ```text
-$aim-make -> $aim-review -> $plan-make -> $plan-review -> $snap-spec-make -> $snap-spec-review
+$snap-scope-make -> $snap-scope-review -> $snap-spec-make -> $snap-spec-review
 ```
 
 - Aim defines users, value, boundaries, and success criteria.
@@ -42,7 +42,7 @@ Approved artifacts remain unchanged through handoff. Rejected artifacts stop the
 After this plugin is installed and enabled, invoke the skill matching the current stage. Typical starting prompts are:
 
 ```text
-Use $aim-make to turn this project idea into a complete Aim.
+Use $snap-scope-make to turn this project idea into a complete Scope.
 Use $snap-goal-make to turn this module request into a verifiable Goal.
 Use $snap-task-decompose to turn this approved Goal into task cards.
 ```

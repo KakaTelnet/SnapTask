@@ -14,9 +14,9 @@ def main() -> int:
     """Exercise defaults, aggregation, and bilingual output validation."""
     prompt = build_prompt({
         "language": "zh",
-        "aim_status": "通过: Approved",
+        "scope_status": "通过: Approved",
+        "stale_parts": [],
         "aim": "Aim",
-        "plan_status": "通过: Approved",
         "plan": "Plan",
         "spec": "Spec base",
         "spec_addendum": "Spec addendum",
@@ -33,9 +33,9 @@ def main() -> int:
     assert "No separate ledger was supplied" not in prompt
     ledger_prompt = build_prompt({
         "language": "zh",
-        "aim_status": "通过: Approved",
+        "scope_status": "通过: Approved",
+        "stale_parts": [],
         "aim": "Aim",
-        "plan_status": "通过: Approved",
         "plan": "Plan",
         "spec": "Spec with an indexed Normative Contract Ledger",
         "adrs": "ADR base",

@@ -1,4 +1,4 @@
-"""Run Plan generation followed by independent Plan review."""
+"""Run Scope generation followed by independent Scope review."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from tmp_20260727_run_plan_review_evals import (
+from tmp_20260818_run_scope_review_evals import (
     build_codex_command,
     format_codex_failure,
     resolve_repeat,
@@ -18,8 +18,8 @@ from tmp_20260727_run_plan_review_evals import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES_PATH = ROOT / "tests" / "plan-e2e-cases.json"
-OUTPUT_DIR = Path("/private/tmp/snap-plan-e2e-evals")
+CASES_PATH = ROOT / "tests" / "scope-e2e-cases.json"
+OUTPUT_DIR = Path("/private/tmp/snap-scope-e2e-evals")
 
 
 def parse_args() -> argparse.Namespace:
@@ -42,14 +42,14 @@ def load_cases() -> list[dict[str, object]]:
 def build_generation_prompt(case: dict[str, object]) -> str:
     """Build a complete-input Maker prompt without leaking review expectations."""
     return (
-        "First read and follow skills/plan-make/SKILL.md and every reference it requires. "
-        "Use only the supplied artifacts; do not inspect unrelated repository files. The Aim "
-        "is approved and all Plan decisions below are confirmed. Generate the complete Plan "
-        "Draft now without asking another discovery question. Do not review or score it. "
+        "First read and follow skills/snap-scope-make/SKILL.md and every reference it "
+        "requires. Use only the supplied artifacts; do not inspect unrelated repository "
+        "files. Every decision below is confirmed. Generate the complete Scope Draft now, "
+        "with both the Aim part and the Plan part, without asking another discovery "
+        "question. Do not review or score it. "
         "Respond in Chinese while preserving supplied English labels.\n\n"
-        f"Aim status:\n{case['aim_status']}\n\n"
-        f"Approved $aim:\n{case['aim']}\n\n"
-        f"Confirmed planning decisions:\n{case['planning_decisions']}"
+        f"Confirmed direction:\n{case['intent']}\n\n"
+        f"Confirmed scope decisions:\n{case['scope_decisions']}"
     )
 
 
@@ -65,7 +65,6 @@ def validate_generated_output(
             failures.append(f"missing required generation fragment {fragment!r}")
     for marker in [
         "审核结果:",
-        "计划审核结果:",
         "综合评分:",
         "review result:",
         "overall score:",
@@ -145,9 +144,7 @@ def main() -> int:
                 review_input = {
                     "id": case["id"],
                     "language": case["language"],
-                    "aim_status": case["aim_status"],
-                    "aim": case["aim"],
-                    "plan": generation["output"],
+                    "scope": generation["output"],
                     "expected_status": case["expected_review_status"],
                 }
                 review = review_case(codex, review_input, run_number)

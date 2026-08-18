@@ -27,19 +27,19 @@ Create and revise Spec documents; do not judge their quality. `$snap-spec-review
 
 Start architecture work only when the handoff contains:
 
-1. The complete approved Aim snapshot as `$aim` and its `通过: Approved` result.
-2. The complete approved Plan snapshot as `$plan` and its `通过: Approved` result from `$plan-review`.
-3. No `stale` marker or evidence that either snapshot changed after approval.
+1. The complete approved Scope — both the `$aim` part and the `$plan` part — and its
+   `通过: Approved` result from `$snap-scope-review`.
+2. No `stale` marker or evidence that either part changed after approval.
 
 If an upstream artifact is missing, unapproved, rejected, or stale, stop Spec creation and route to its owning Maker and Reviewer. Never infer approval from polished prose.
 
-Treat approved upstream snapshots as immutable. If an architecture decision changes target users, product value, boundaries, priority, user journeys, success criteria, or non-functional requirements, pause and route the conflict to `$plan-make` or `$aim-make`.
+Treat approved upstream snapshots as immutable. If an architecture decision changes target users, product value, boundaries, priority, user journeys, success criteria, or non-functional requirements, pause and route the conflict to `$snap-scope-make`.
 
 ## Entry Selection
 
 Choose the entry from the user's current input:
 
-- Approved Aim and Plan only: start with Intake and Discovery.
+- Approved Scope only: start with Intake and Discovery.
 - Existing Spec plus valid upstream snapshots: preserve usable content and ask only about material architecture decisions.
 - Review report: follow Result Handling.
 - Approved Spec: preserve the unchanged Spec, ADRs, upstream snapshots, and review result as the current technical authority.

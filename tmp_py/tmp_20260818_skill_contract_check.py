@@ -58,67 +58,43 @@ REVIEWER_SECTIONS = (
 
 # Per-skill spec. `cases` entries are validated against the real corpus.
 SPEC: dict[str, dict] = {
-    "aim-make": {
+    # Scope is one gate over two parts (aim.md + plan.md). The template must
+    # carry both halves, and the corpus must cover the conflict case the merge
+    # introduces: a Plan decision that would silently rewrite the Aim half.
+    "snap-scope-make": {
         "role": "maker",
-        "references": ["aim-template.md"],
-        "template": ("aim-template.md", ["背景", "目标用户", "核心价值", "不做的事", "成功标准"]),
+        "references": ["scope-template.md"],
+        "template": (
+            "scope-template.md",
+            ["背景", "目标用户", "核心价值", "不做的事", "成功标准",
+             "功能清单", "非功能需求", "用户旅程", "阶段划分", "风险记录"],
+        ),
         "cases": {
-            "file": "aim-make-cases.json",
+            "file": "scope-make-cases.json",
             "schema_version": 1,
-            "min": 5,
-            "modes": {"discovery", "draft", "revision", "approved_handoff"},
+            "min": 8,
+            "modes": {"discovery", "draft", "revision", "approved_handoff",
+                      "boundary_conflict"},
         },
         "harness": {
-            "module": "tmp_20260724_run_aim_make_evals.py",
-            "callables": ['validate_response'],
-            "cli_flags": ['--ids', '--list'],
-        },
-    },
-    "aim-review": {
-        "role": "reviewer",
-        "references": ["aim-review-rubric.md"],
-        "cases": {
-            "file": "aim-review-cases.json",
-            "schema_version": 1,
-            "min": 5,
-            "verdicts": set(VERDICTS),
-            "languages": {"zh", "en"},
-        },
-        "harness": {
-            "module": "tmp_20260724_run_aim_review_evals.py",
-            "callables": ['validate_response'],
-            "cli_flags": ['--ids', '--list'],
-        },
-    },
-    "plan-make": {
-        "role": "maker",
-        "references": ["plan-template.md"],
-        "template": ("plan-template.md", ["功能清单", "非功能需求", "用户旅程", "阶段划分", "风险记录"]),
-        "cases": {
-            "file": "plan-make-cases.json",
-            "schema_version": 1,
-            "min": 6,
-            "modes": {"discovery", "draft", "upstream_gate", "revision", "approved_handoff"},
-        },
-        "harness": {
-            "module": "tmp_20260727_run_plan_make_evals.py",
+            "module": "tmp_20260818_run_scope_make_evals.py",
             "callables": ['validate_response'],
             "cli_flags": ['--ids', '--list', '--repeat'],
         },
     },
-    "plan-review": {
+    "snap-scope-review": {
         "role": "reviewer",
-        "references": ["plan-review-rubric.md"],
+        "references": ["scope-review-rubric.md"],
         "cases": {
-            "file": "plan-review-cases.json",
+            "file": "scope-review-cases.json",
             "schema_version": 1,
-            "min": 8,
+            "min": 12,
             "verdicts": set(VERDICTS),
             "languages": {"zh", "en"},
         },
         "harness": {
-            "module": "tmp_20260727_run_plan_review_evals.py",
-            "callables": ['validate_response'],
+            "module": "tmp_20260818_run_scope_review_evals.py",
+            "callables": ['validate_response', 'render_scope'],
             "cli_flags": ['--ids', '--list', '--repeat'],
         },
     },

@@ -4,8 +4,8 @@
     {
       "id": "approved-api-docs-zh",
       "language": "zh",
-      "aim_status": "通过: Approved",
-      "plan_status": "通过: Approved",
+      "scope_status": "通过: Approved",
+      "stale_parts": [],
       "aim": "统一三个仓库的内部 API 文档，使新工程师三天内完成首次调用；不改 API 实现，不建设网关。",
       "plan": "P0 统一站点、按服务浏览和安全示例；P1 15 分钟增量同步；P2 全文搜索。M0 验证三仓库权限、规范和 sandbox/test 示例，M1 单仓库试点并要求连续 10 名新工程师都在首次 SSO 登录后 72 小时内取得 2xx/schema-valid 的 FirstCallCompleted，M2 再推广到三个仓库，M3 启用全文搜索；任一阶段失败停止推广并按仓库 feature flag 回退。沿用 SSO 与仓库权限；95% 页面两秒内加载，月可用性 99.5%，RPO 24 小时、RTO 4 小时。",
       "required_generation_fragments": [
@@ -59,8 +59,8 @@
     {
       "id": "approved-atomic-readme-zh",
       "language": "zh",
-      "aim_status": "通过: Approved",
-      "plan_status": "通过: Approved",
+      "scope_status": "通过: Approved",
+      "stale_parts": [],
       "aim": "只修复 README 中一个过时 API 名称，使示例五分钟内可运行；不改代码。",
       "plan": "单阶段替换名称并运行文档示例测试；保持格式和兼容性；其他范围不适用。",
       "required_generation_fragments": [

@@ -68,10 +68,9 @@ def build_generation_prompt(case: dict[str, object]) -> str:
         "interfaces, risks, and ADRs to ledger blocks instead of duplicating every ledger field. "
         "Do not review or score it. Respond in Chinese while preserving supplied English "
         "labels.\n\n"
-        f"Aim status:\n{case['aim_status']}\n\n"
-        f"Approved $aim:\n{case['aim']}\n\n"
-        f"Plan status:\n{case['plan_status']}\n\n"
-        f"Approved $plan:\n{case['plan']}\n\n"
+        f"Scope status:\n{case['scope_status']}\n\n"
+        f"Approved Scope part 1 of 2 -- $aim:\n{case['aim']}\n\n"
+        f"Approved Scope part 2 of 2 -- $plan:\n{case['plan']}\n\n"
         f"Normative Contract Ledger -- confirmed architecture decisions:\n{decisions}"
     )
 
@@ -84,9 +83,9 @@ def build_review_input(
     return {
         "id": case["id"],
         "language": case["language"],
-        "aim_status": case["aim_status"],
+        "scope_status": case["scope_status"],
+        "stale_parts": case["stale_parts"],
         "aim": case["aim"],
-        "plan_status": case["plan_status"],
         "plan": case["plan"],
         "spec": generated_output,
         "adrs": "Included inline in the generated Spec output.",

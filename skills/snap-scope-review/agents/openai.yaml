@@ -1,0 +1,4 @@
+interface:
+  display_name: "Snap Scope Review"
+  short_description: "Review project scope quality across both its aim and plan parts"
+  default_prompt: "Use $snap-scope-review to assess this scope's aim and plan parts without rewriting either."

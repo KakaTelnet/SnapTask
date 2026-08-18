@@ -1,4 +1,4 @@
-"""Run isolated behavioral evaluations for plan-make."""
+"""Run isolated behavioral evaluations for snap-scope-make."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES_PATH = ROOT / "tests" / "plan-make-cases.json"
-OUTPUT_DIR = Path("/private/tmp/snap-plan-make-evals")
+CASES_PATH = ROOT / "tests" / "scope-make-cases.json"
+OUTPUT_DIR = Path("/private/tmp/snap-scope-make-evals")
 
 
 def parse_args() -> argparse.Namespace:
@@ -54,7 +54,7 @@ def summarize_consensus(
 
 
 def load_cases() -> list[dict[str, object]]:
-    """Load durable Plan Maker behavior cases."""
+    """Load durable Scope Maker behavior cases."""
     payload = json.loads(CASES_PATH.read_text(encoding="utf-8"))
     if payload.get("schema_version") != 1:
         raise ValueError(f"{CASES_PATH}: unsupported schema_version")
@@ -99,10 +99,10 @@ def build_prompt(case: dict[str, object]) -> str:
         else "Respond in Chinese while preserving supplied English identifiers."
     )
     return (
-        "First read and follow skills/plan-make/SKILL.md and every reference it requires. "
-        "Use only the supplied request and the named Plan contract files; do not inspect "
+        "First read and follow skills/snap-scope-make/SKILL.md and every reference it requires. "
+        "Use only the supplied request and the named Scope contract files; do not inspect "
         "unrelated repository files. Create or revise only; do not perform an independent "
-        "Plan review. "
+        "Scope review. "
         f"{language_instruction}\n\n"
         f"User request:\n{case['input']}"
     )
@@ -125,7 +125,7 @@ def validate_response(case: dict[str, object], output: str) -> list[str]:
         if re.search(str(pattern), output, re.IGNORECASE) is None:
             failures.append(f"must_match: {pattern!r} not matched")
     if case.get("reject_maker_judgment") and case.get("mode") != "approved_handoff":
-        for verdict in ["综合评分:", "计划审核结果:"]:
+        for verdict in ["综合评分:", "审核结果: 通过: Approved"]:
             if verdict.casefold() in folded:
                 failures.append(
                     f"reject_maker_judgment: maker emitted verdict marker {verdict!r}"

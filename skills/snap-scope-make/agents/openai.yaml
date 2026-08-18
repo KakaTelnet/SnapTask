@@ -1,0 +1,4 @@
+interface:
+  display_name: "Snap Scope Make"
+  short_description: "Clarify project intent into a complete scope: aim plus product plan"
+  default_prompt: "Use $snap-scope-make to turn this intent into a complete scope — aim and plan — through multi-turn conversation, then hand the confirmed scope to $snap-scope-review."
