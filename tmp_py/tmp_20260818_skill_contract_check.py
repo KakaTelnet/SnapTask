@@ -25,12 +25,21 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "skills"
 TESTS = ROOT / "tests"
+
+# Imported rather than restated: a stage named by a SKILL.md that the state tool
+# does not define is a broken gate, and this check is where that surfaces.
+sys.path.insert(0, str(ROOT / "tools"))
+import snaptask_state  # noqa: E402
+
+STATE_STAGES = set(snaptask_state.STAGES)
+STATE_ARTIFACTS = set(snaptask_state.ARTIFACTS)
 
 VERDICTS = ("通过: Approved", "修订: Revision Required", "驳回: Rejected")
 
@@ -63,6 +72,7 @@ SPEC: dict[str, dict] = {
     # introduces: a Plan decision that would silently rewrite the Aim half.
     "snap-scope-make": {
         "role": "maker",
+        "state_stage": "scope-make",
         "references": ["scope-template.md"],
         "template": (
             "scope-template.md",
@@ -84,6 +94,7 @@ SPEC: dict[str, dict] = {
     },
     "snap-scope-review": {
         "role": "reviewer",
+        "state_artifact": "scope",
         "references": ["scope-review-rubric.md"],
         "cases": {
             "file": "scope-review-cases.json",
@@ -100,6 +111,7 @@ SPEC: dict[str, dict] = {
     },
     "snap-spec-make": {
         "role": "maker",
+        "state_stage": "spec-make",
         "references": ["spec-template.md", "adr-template.md"],
         "template": (
             "spec-template.md",
@@ -119,6 +131,7 @@ SPEC: dict[str, dict] = {
     },
     "snap-spec-review": {
         "role": "reviewer",
+        "state_artifact": "spec",
         "references": ["spec-review-rubric.md"],
         "cases": {
             "file": "spec-review-cases.json",
@@ -293,6 +306,23 @@ def check_skill(name: str, spec: dict, failures: list[str]) -> None:
             for heading in headings:
                 if heading not in body:
                     failures.append(f"{name}: {filename} missing {heading!r}")
+
+    # State-layer wiring. Only the project layer is modelled in the manifest;
+    # the module layer's state is owned by later blueprint phases.
+    stage = spec.get("state_stage")
+    if stage:
+        if f"snaptask_state.py check {stage}" not in text:
+            failures.append(f"{name}: Maker does not run `check {stage}` before working")
+        if stage not in STATE_STAGES:
+            failures.append(f"{name}: stage {stage!r} is not defined in tools/snaptask_state.py")
+    artifact = spec.get("state_artifact")
+    if artifact:
+        if f"snaptask_state.py record {artifact}" not in text:
+            failures.append(f"{name}: Reviewer does not record its verdict for {artifact!r}")
+        if artifact not in STATE_ARTIFACTS:
+            failures.append(
+                f"{name}: artifact {artifact!r} is not defined in tools/snaptask_state.py"
+            )
 
     if "cases" in spec:
         check_cases(name, spec["cases"], failures)

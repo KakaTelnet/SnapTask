@@ -60,6 +60,14 @@ Do not lower a gate because implementation seems easy. Do not demand distributed
 
 Do not edit an Approved artifact during handoff.
 
+After returning the verdict, record it so downstream gates can read it:
+
+```bash
+tools/snaptask_state.py record spec --verdict "<the verdict you returned>" --review reviews/spec-review-NNN.md
+```
+
+Record the verdict you actually returned, never an upgraded one. The command stores the content hash of every part it covers, which is what makes a later silent edit to an approved artifact detectable instead of invisible.
+
 ## Output Contract
 
 Use this structure:

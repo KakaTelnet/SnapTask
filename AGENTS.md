@@ -18,6 +18,7 @@
 - `tests/goal-fixtures.json` and `tests/task-decompose-review-fixtures.json` index multi-format files in sibling fixture directories; update both the index and fixture when changing that corpus.
 - `tmp_20260818_skill_contract_check.py` drives every structural check from one `SPEC` table. Adding a skill, a reference, a case mode, or a required section means editing that table, not writing a new script. It asserts structure and resolution, never prose, so wording may be tightened freely.
 - Renaming a required section, breaking a `$skill-name` cross-reference, or dropping a Reviewer's Artifact Authority Boundary will fail that check. All three are intentional tripwires.
+- So is dropping a project-layer Maker's `check <stage>` call or a Reviewer's `record <artifact>` call, or naming a stage that `tools/snaptask_state.py` does not define. The checker imports the tool's real `STAGES` and `ARTIFACTS` tables rather than restating them, so the two cannot drift apart.
 - `tests/spec-e2e-cases.json` carries its normative ledger as the ordered array `architecture_decision_blocks`; append a new block at the end rather than adding a key.
 - For Spec work, an indexed `Normative Contract Ledger` is part of the complete bundle and must remain verbatim; the Spec and ADRs trace to it rather than replacing it with summaries.
 
