@@ -1,7 +1,12 @@
 # Goal 审核评分规则（中文）
 
+**状态：Current（仅供人阅读）**
+**迁移日期：2026-08-18**
+
 > 本文件是 `review-rubric.md` 的中文对应版，便于人阅读和维护。
-> 自动执行与最终合约仍以英文 `review-rubric.md` 为准。
+> 自动执行与最终合约以 `skills/snap-goal-review/references/review-rubric.md` 为准。
+>
+> 2026-08-18 从 skill 目录迁出，不再参与合同测试，可能滞后于英文 rubric。
 
 先应用所有硬门槛，再对 6 个维度分别按 0-2 分评分。
 

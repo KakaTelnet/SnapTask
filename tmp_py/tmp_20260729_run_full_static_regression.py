@@ -2,15 +2,29 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-QUICK_VALIDATE = Path(
-    "/Users/kaka/.codex/skills/.system/skill-creator/scripts/quick_validate.py"
-)
+
+# quick_validate.py ships with the external skill-creator tool, not with this repo.
+# Resolution order: SNAPTASK_QUICK_VALIDATE env var, then the default install path.
+# A missing validator is reported as SKIP, never as PASS or as a product failure.
+QUICK_VALIDATE_CANDIDATES = [
+    Path(p) for p in [
+        os.environ.get("SNAPTASK_QUICK_VALIDATE", ""),
+        Path.home() / ".codex/skills/.system/skill-creator/scripts/quick_validate.py",
+        Path.home() / ".claude/skills/.system/skill-creator/scripts/quick_validate.py",
+    ] if p
+]
+
+
+def find_quick_validate() -> Path | None:
+    """Return the first available quick_validate.py, or None when absent."""
+    return next((p for p in QUICK_VALIDATE_CANDIDATES if p.is_file()), None)
 
 CONTRACTS = [
     "tmp_py/tmp_20260715_goal_make_contract.py",
@@ -78,19 +92,31 @@ def main() -> int:
         results.append(run(script, [sys.executable, script]))
     for harness in HARNESS_LISTS:
         results.append(run(f"{harness} --list", [sys.executable, harness, "--list"]))
-    for skill in SKILLS:
-        results.append(
-            run(
-                f"quick_validate skills/{skill}",
-                [sys.executable, str(QUICK_VALIDATE), str(ROOT / "skills" / skill)],
-            )
+
+    quick_validate = find_quick_validate()
+    if quick_validate is None:
+        print(
+            "SKIP: quick_validate unavailable; set SNAPTASK_QUICK_VALIDATE to the "
+            "skill-creator quick_validate.py path to enable Skill validation."
         )
+    else:
+        for skill in SKILLS:
+            results.append(
+                run(
+                    f"quick_validate skills/{skill}",
+                    [sys.executable, str(quick_validate), str(ROOT / "skills" / skill)],
+                )
+            )
+
     passed = sum(results)
     print(f"STATIC REGRESSION SUMMARY: {passed}/{len(results)} passed")
     if passed != len(results):
         print("Static regression failed; inspect the diagnostics above.")
         return 1
-    print("All static regression checks passed.")
+    if quick_validate is None:
+        print("All static regression checks passed (Skill validation skipped).")
+    else:
+        print("All static regression checks passed.")
     return 0
 
 

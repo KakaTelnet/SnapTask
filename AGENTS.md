@@ -37,7 +37,7 @@ jq empty .codex-plugin/plugin.json tests/*.json
 git diff --check
 ```
 
-- The full static runner hard-codes `/Users/kaka/.codex/skills/.system/skill-creator/scripts/quick_validate.py`; if that installation is absent, run the relevant contract scripts and report the missing validator rather than treating it as a product failure.
+- The full static runner locates `quick_validate.py` via `SNAPTASK_QUICK_VALIDATE`, then the default `skill-creator` install paths. When it is absent the runner prints `SKIP` and still passes; Skill validation is simply not part of that run.
 - Live eval harnesses call `codex`, write retained output under `/private/tmp/snap-*-evals`, and can be slow or costly. Use `--list` first and `--ids` for one case; Plan, Spec, and Task Decompose Reviewer/E2E harnesses otherwise default to three-run strict-majority consensus.
 - Most harnesses take comma-separated `--ids`; the two Aim harnesses uniquely take space-separated IDs. Goal and Aim Maker harnesses support `--validate-existing` to recheck retained outputs without model calls.
 - E2E harnesses generate with the Maker and review that generated artifact in a fresh context; do not substitute an expected fixture output for the generated handoff.

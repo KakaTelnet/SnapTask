@@ -15,8 +15,6 @@ RUBRIC = ROOT / "skills" / "snap-goal-review" / "references" / "review-rubric.md
 TASK_SKILL = ROOT / "skills" / "task-decompose" / "SKILL.md"
 CASES = ROOT / "tests" / "goal-review-cases.json"
 PLUGIN = ROOT / ".codex-plugin" / "plugin.json"
-SKILL_CN = ROOT / "skills" / "snap-goal-review" / "skill_cn.md"
-RUBRIC_CN = ROOT / "skills" / "snap-goal-review" / "references" / "review-rubric_cn.md"
 
 
 def require(text: str, fragments: list[str], source: str) -> list[str]:
@@ -29,8 +27,6 @@ def main() -> int:
     skill_text = SKILL.read_text(encoding="utf-8")
     rubric_text = RUBRIC.read_text(encoding="utf-8")
     task_text = TASK_SKILL.read_text(encoding="utf-8")
-    skill_cn_text = SKILL_CN.read_text(encoding="utf-8")
-    rubric_cn_text = RUBRIC_CN.read_text(encoding="utf-8")
     payload = json.loads(CASES.read_text(encoding="utf-8"))
     cases = payload["cases"]
 
@@ -64,29 +60,6 @@ def main() -> int:
         "修订: Revision Required",
         "驳回: Rejected",
     ], "task-decompose/SKILL.md"))
-    failures.extend(require(skill_cn_text, [
-        "只审核，不重写",
-        "8 个硬门槛",
-        "10-12 分",
-        "snap-goal-make",
-        "Acceptance-to-evidence map",
-        "Unfinished",
-        "Unverifiable",
-        "Blocked",
-        "Out of scope",
-        "Residual risks",
-    ], "skill_cn.md"))
-    failures.extend(require(rubric_cn_text, [
-        "只有所有 8 个硬门槛都满足",
-        "事实来源优先级",
-        "取舍优先级",
-        "没有新证据",
-        "没有减少阻塞",
-        "没有合理替代路径",
-        "一一对应",
-        "过度规定实现",
-    ], "review-rubric_cn.md"))
-
     if not PLUGIN.exists():
         failures.append("plugin: missing .codex-plugin/plugin.json")
     else:
