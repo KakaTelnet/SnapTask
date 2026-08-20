@@ -1,5 +1,7 @@
 # Task Decompose Review 设计
 
+> 文档状态：历史设计记录。功能已经实现；当前行为以 `skills/task-decompose-review/` 及其合同测试为准。
+
 ## 背景与节奏判断
 
 SnapTask 当前主链路为：

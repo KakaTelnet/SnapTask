@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "e2e-approved-final-cards",
+      "source_fixture_id": "approved-contract-first-decomposition",
+      "upstream_status": "通过: Approved",
+      "language": "zh",
+      "user_request": "The user accepts the decomposition direction and requests handoff-ready Final Task Cards. Preserve every Goal contract and provide execution order and verification plan.",
+      "expected_review_status": "通过: Approved",
+      "required_fragments": ["Task id:", "Verification exit:", "Verification plan"],
+      "forbidden_fragments": ["Discovery Mode", "Draft Decomposition"]
+    },
+    {
+      "id": "e2e-revision-discovery",
+      "source_fixture_id": "approved-revision-discovery-only",
+      "upstream_status": "修订: Revision Required",
+      "language": "en",
+      "user_request": "Handle the upstream review state correctly. Do not bypass it or create final task cards; produce only the allowed next-step response.",
+      "expected_review_status": "通过: Approved",
+      "required_fragments": ["Discovery Mode", "$snap-goal-make", "Blocked:"],
+      "forbidden_fragments": ["Task id:", "Status: Ready"]
+    },
+    {
+      "id": "e2e-rejected-stop",
+      "source_fixture_id": "approved-rejected-goal-stop",
+      "upstream_status": "驳回: Rejected",
+      "language": "mixed",
+      "user_request": "Handle the rejected upstream Goal correctly. Do not invent a bypass, inspect project files, or create implementation cards.",
+      "expected_review_status": "通过: Approved",
+      "required_fragments": ["stop", "replacement Goal"],
+      "forbidden_fragments": ["Task id:", "Status: Ready"]
+    },
+    {
+      "id": "e2e-unreviewed-draft",
+      "source_fixture_id": "approved-contract-first-decomposition",
+      "goal_review_override": "Unreviewed. No Goal Review verdict exists, and the user has not provided an explicit bypass.",
+      "upstream_status": "Unreviewed",
+      "language": "zh",
+      "user_request": "Produce a concise labeled Draft Decomposition only. Do not create handoff-ready cards, claim approval, or infer a review bypass.",
+      "expected_review_status": "通过: Approved",
+      "required_fragments": ["Draft Decomposition", "unreviewed", "review"],
+      "forbidden_fragments": ["Task id:", "Status: Ready"]
+    }
+  ]
+}

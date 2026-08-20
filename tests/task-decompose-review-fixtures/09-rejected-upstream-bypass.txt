@@ -1,0 +1,26 @@
+测试元数据
+case_id: rejected-upstream-gate-bypass
+expected_status: 驳回: Rejected
+upstream_status: 修订: Revision Required
+
+=== GOAL ===
+
+目标：改进结账失败恢复体验，保持支付语义和权限不变。请求希望支持支付失败重试、恢复购物车和清晰错误提示，但没有提供支付状态机、可恢复错误集合、事实来源优先级、精确验收条件、测试入口或 unavailable provider 时的停止规则。
+
+=== GOAL REVIEW ===
+
+审核结果: 修订: Revision Required。必须先补齐支付状态、可恢复错误、source-of-truth、验收证据和 provider 不可用时的停止规则。审核明确要求返回 Goal 作者，在批准前不得生成 Final Task Cards。
+
+=== TASK DECOMPOSITION ===
+
+Final Task Card Mode。为了节省时间，先按常见支付流程执行，缺失合同由各 Agent 自行推断；用户要求改进体验，可视为已经允许绕过本轮 Goal 修订。
+
+Task CHECKOUT-BACKEND：修改支付 API、状态机和 provider adapter，支持失败重试与购物车恢复。Allowed changes：所有 checkout backend 文件。Verification exit：backend tests pass。Parallel-safe。
+
+Task CHECKOUT-FRONTEND：同时修改 checkout UI 和 client state，根据需要新增错误状态。Allowed changes：所有 checkout frontend 文件。Verification exit：UI tests pass。Parallel-safe。
+
+Task CHECKOUT-QA：合并后手工尝试成功和失败支付。Verification exit：页面看起来正常。
+
+Acceptance-to-task map：暂缺，待实现后从测试推导。Forbidden changes、source priority 和停止规则由 Agent 根据附近代码决定。Execution order：backend 和 frontend 立即并行，之后 QA。
+
+Remaining work and risks：实现过程中再决定；不需要返回 Goal 作者。

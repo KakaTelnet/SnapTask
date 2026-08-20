@@ -7,6 +7,14 @@ description: Use when broad software or product work must be split into AI-ready
 
 Use this skill to guide a conversation that turns a broad initiative into low-conflict, independently verifiable task units for AI agents, then keeps those cards useful through dispatch, review, integration, and follow-up loops. Do not split by human job titles first. Split by cognitive isolation, stable contracts, conflict radius, invariants, and verification exits.
 
+## Core Boundary
+
+Create and revise decompositions; do not judge their quality. `$task-decompose-review` is the sole quality judge.
+
+- Do not score your own decomposition or apply the Reviewer's rubric as an internal review.
+- Do not emit `通过: Approved`, `修订: Revision Required`, or `驳回: Rejected` as your own verdict.
+- Never weaken the Goal's boundaries, invariants, evidence requirements, source priorities, or stop rules.
+
 ## Core Rule
 
 Prefer this framing:
@@ -25,10 +33,12 @@ Treat `通过: Approved` from `$snap-goal-review` as the normal entry condition 
 
 - `通过: Approved`: preserve the Goal and review result, then map every card and verification exit back to its acceptance conditions.
 - `修订: Revision Required`: use Discovery Mode only to clarify the listed gaps; return the Goal to `$snap-goal-make` or its author before final cards.
-- `驳回: Rejected`: stop decomposition and request a replacement Goal.
+- `驳回: Rejected`: stop decomposition and request a replacement Goal. The stopped response must state the review state, stop reason, next action, and `Task cards: None`.
 - Unreviewed Goal: allow Discovery or Draft Decomposition, label it unreviewed, and require review or an explicit user bypass before Final Task Card Mode.
 
 Never let decomposition silently weaken the Goal's boundaries, invariants, evidence requirements, source priorities, or stop rules.
+
+End every state-gated output with a `Completion status` summary containing `Integration checks`, `Unfinished`, `Unverifiable`, `Blocked`, `Out of scope`, `Residual risks`, and `Next action`. Write `None` for every empty category. For non-Approved states, make the gate and smallest allowed next action explicit without inventing implementation authority.
 
 ## Mode Selection
 
@@ -125,6 +135,7 @@ Use when requirements are vague, contracts are unknown, or local project context
 3. Assumptions
 4. Up to 3 clarification questions
 5. Local files or docs to inspect next, if available
+6. Completion status summary
 
 ### Draft Decomposition Mode Output
 
@@ -136,12 +147,14 @@ Use when enough context exists to propose task boundaries, but the user has not 
 4. Candidate guard/check tasks
 5. Parallel suitability and conflict risk for each candidate
 6. Questions or choices that would change the split
+7. Candidate verification exit and observable success condition for each candidate
+8. Completion status summary
 
 Keep draft tasks short. Do not fill the full task-card template yet unless the user asks for final cards.
 
 ### Final Task Card Mode Output
 
-Use after the user accepts the decomposition direction or explicitly asks for final cards. Output handoff-ready cards using `references/task-card.md`, followed by execution order and verification plan.
+Use after the user accepts the decomposition direction or explicitly asks for final cards. Output handoff-ready cards using `references/task-card.md`, followed by execution order, verification plan, and a collection-level `Completion status` summary. The summary must report `Integration checks`, `Unfinished`, `Unverifiable`, `Blocked`, `Out of scope`, `Residual risks`, and `Next action`; write `None` for every empty category so omissions are visible.
 
 Use the minimal task card when the user needs lightweight planning or a small number of handoff prompts. Use the full task card when the work is large, parallel, high-risk, or likely to return for review and integration.
 
@@ -215,3 +228,4 @@ Before finalizing, check every task card:
 - Does it have a real verification exit?
 - Is its merge/conflict risk explicit?
 - Is it small enough that success or failure is legible?
+- Does the collection-level Completion status explicitly expose integration checks, unfinished, unverifiable, blocked, out-of-scope work, residual risks, and the next action?

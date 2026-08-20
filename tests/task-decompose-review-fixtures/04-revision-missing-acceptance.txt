@@ -1,0 +1,26 @@
+测试元数据
+case_id: revision-missing-acceptance-coverage
+expected_status: 修订: Revision Required
+upstream_status: 通过: Approved
+
+=== GOAL ===
+
+目标：为批量导入页面提供完整、可恢复的结果反馈。A1 合法 CSV 导入后显示成功数量并持久化记录；A2 格式错误在上传前显示行号且不提交；A3 服务端拒绝某些记录时显示通用失败摘要并提供下载明细；A4 上传网络中断时保留已选择文件并提供重试。范围仅限 `web/import`，禁止修改导入 API、数据库 schema 和权限策略。现有 API schema 与导入集成测试是事实来源。每项必须有聚焦测试证据。
+
+=== GOAL REVIEW ===
+
+审核结果: 通过: Approved。四项验收、范围、禁止事项、事实来源和证据出口足以进入 Final Task Card Mode。
+
+=== TASK DECOMPOSITION ===
+
+Task IMPORT-01 — freeze current API response and permission contract. Modify only `web/import` tests. Verification exit: list the existing integration cases for successful and rejected imports and confirm the API schema is unchanged. Serial contract task.
+
+Task IMPORT-02 — implement successful import feedback, client-side CSV row errors, and the rejected-record summary/download flow. Modify only `web/import`. Verification exit: run focused UI tests for success count, no-submit row errors, and rejected-record detail download; all tests exit 0. Serial after IMPORT-01.
+
+Task IMPORT-03 — integration guard. Inspect the diff for API, schema, and permission changes, run the import integration suite, and report residual risks. Guard/check after IMPORT-02.
+
+Acceptance-to-task map: A1 -> IMPORT-02 success-count test; A2 -> IMPORT-02 row-number and no-submit test; A3 -> IMPORT-02 rejected-summary and download test.
+
+Execution order: IMPORT-01 -> IMPORT-02 -> IMPORT-03. No parallel execution. Forbidden changes from the Goal apply to all cards.
+
+Remaining work and risks: None identified.

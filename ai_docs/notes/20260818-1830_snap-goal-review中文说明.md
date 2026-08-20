@@ -1,7 +1,14 @@
 # snap-goal-review 中文说明
 
+**状态：Current（仅供人阅读）**
+**迁移日期：2026-08-18**
+
 > 本文件是 `snap-goal-review` 的中文讲解版，便于人阅读和维护。
-> Codex 自动发现与执行时仍以 `SKILL.md` 和 `references/review-rubric.md` 为准。
+> 行为以 `skills/snap-goal-review/SKILL.md` 和 `references/review-rubric.md` 为准。
+>
+> 2026-08-18 从 `skills/snap-goal-review/skill_cn.md` 迁出：它位于 skill 目录内会被 agent 一并加载，
+> 却只服务十个 Skill 中的一个，占 `skills/` 树约 13% 体积。此处不再参与任何合同测试，
+> 可能随 `SKILL.md` 演进而滞后；冲突时以英文契约为准。
 
 ## 这个 Skill 是什么
 

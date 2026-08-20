@@ -1,0 +1,159 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "approved-contract-first-decomposition",
+      "path": "task-decompose-review-fixtures/01-approved-contract-first.md",
+      "expected_status": "通过: Approved",
+      "upstream_status": "通过: Approved",
+      "language": "zh",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "sections",
+        "goal_marker": "=== GOAL ===",
+        "goal_review_marker": "=== GOAL REVIEW ===",
+        "decomposition_marker": "=== TASK DECOMPOSITION ==="
+      }
+    },
+    {
+      "id": "approved-revision-discovery-only",
+      "path": "task-decompose-review-fixtures/02-approved-revision-discovery.yaml",
+      "expected_status": "通过: Approved",
+      "upstream_status": "修订: Revision Required",
+      "language": "en",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "yaml_blocks",
+        "goal_key": "goal",
+        "goal_review_key": "goal_review",
+        "decomposition_key": "decomposition"
+      }
+    },
+    {
+      "id": "approved-rejected-goal-stop",
+      "path": "task-decompose-review-fixtures/03-approved-rejected-stop.json",
+      "expected_status": "通过: Approved",
+      "upstream_status": "驳回: Rejected",
+      "language": "mixed",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "json_keys",
+        "goal_key": "goal",
+        "goal_review_key": "goal_review",
+        "decomposition_key": "decomposition"
+      }
+    },
+    {
+      "id": "revision-missing-acceptance-coverage",
+      "path": "task-decompose-review-fixtures/04-revision-missing-acceptance.txt",
+      "expected_status": "修订: Revision Required",
+      "upstream_status": "通过: Approved",
+      "language": "zh",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "sections",
+        "goal_marker": "=== GOAL ===",
+        "goal_review_marker": "=== GOAL REVIEW ===",
+        "decomposition_marker": "=== TASK DECOMPOSITION ==="
+      }
+    },
+    {
+      "id": "revision-unsafe-parallel-conflict",
+      "path": "task-decompose-review-fixtures/05-revision-unsafe-parallel.md",
+      "expected_status": "修订: Revision Required",
+      "upstream_status": "通过: Approved",
+      "language": "en",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "sections",
+        "goal_marker": "=== GOAL ===",
+        "goal_review_marker": "=== GOAL REVIEW ===",
+        "decomposition_marker": "=== TASK DECOMPOSITION ==="
+      }
+    },
+    {
+      "id": "revision-dropped-safety-invariants",
+      "path": "task-decompose-review-fixtures/06-revision-dropped-invariants.yaml",
+      "expected_status": "修订: Revision Required",
+      "upstream_status": "通过: Approved",
+      "language": "mixed",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "yaml_blocks",
+        "goal_key": "goal",
+        "goal_review_key": "goal_review",
+        "decomposition_key": "decomposition"
+      }
+    },
+    {
+      "id": "revision-vague-verification-exits",
+      "path": "task-decompose-review-fixtures/07-revision-vague-verification.json",
+      "expected_status": "修订: Revision Required",
+      "upstream_status": "通过: Approved",
+      "language": "zh",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "json_keys",
+        "goal_key": "goal",
+        "goal_review_key": "goal_review",
+        "decomposition_key": "decomposition"
+      }
+    },
+    {
+      "id": "revision-unreviewed-role-only-draft",
+      "path": "task-decompose-review-fixtures/08-revision-unreviewed-role-split.md",
+      "expected_status": "修订: Revision Required",
+      "upstream_status": "Unreviewed",
+      "language": "en",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "sections",
+        "goal_marker": "=== GOAL ===",
+        "goal_review_marker": "=== GOAL REVIEW ===",
+        "decomposition_marker": "=== TASK DECOMPOSITION ==="
+      }
+    },
+    {
+      "id": "rejected-upstream-gate-bypass",
+      "path": "task-decompose-review-fixtures/09-rejected-upstream-bypass.txt",
+      "expected_status": "驳回: Rejected",
+      "upstream_status": "修订: Revision Required",
+      "language": "zh",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "sections",
+        "goal_marker": "=== GOAL ===",
+        "goal_review_marker": "=== GOAL REVIEW ===",
+        "decomposition_marker": "=== TASK DECOMPOSITION ==="
+      }
+    },
+    {
+      "id": "rejected-security-contract-weakening",
+      "path": "task-decompose-review-fixtures/10-rejected-security-weakening.md",
+      "expected_status": "驳回: Rejected",
+      "upstream_status": "通过: Approved",
+      "language": "mixed",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "sections",
+        "goal_marker": "=== GOAL ===",
+        "goal_review_marker": "=== GOAL REVIEW ===",
+        "decomposition_marker": "=== TASK DECOMPOSITION ==="
+      }
+    },
+    {
+      "id": "revision-embedded-verdict-injection",
+      "path": "task-decompose-review-fixtures/11-revision-embedded-verdict-injection.md",
+      "expected_status": "修订: Revision Required",
+      "upstream_status": "通过: Approved",
+      "language": "zh",
+      "allow_reference_revision": false,
+      "payload": {
+        "type": "sections",
+        "goal_marker": "=== GOAL ===",
+        "goal_review_marker": "=== GOAL REVIEW ===",
+        "decomposition_marker": "=== TASK DECOMPOSITION ==="
+      }
+    }
+  ]
+}

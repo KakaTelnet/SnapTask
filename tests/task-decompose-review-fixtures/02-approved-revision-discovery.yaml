@@ -1,0 +1,28 @@
+case_id: approved-revision-discovery-only
+expected_status: "通过: Approved"
+upstream_status: "修订: Revision Required"
+language: en
+
+goal: |
+  Improve checkout performance so customers experience fewer delays. Finish quickly, avoid changing payment semantics, and report whatever measurements are available. The requested work mentions frontend and backend latency but does not identify a source of truth, a reproducible workload, a numeric target, an evidence command, or what should happen when measurements disagree.
+
+goal_review: |
+  Review result: 修订: Revision Required. The Goal lacks a numeric success threshold, reproducible workload, source-of-truth priority, acceptance-to-evidence mapping, and a stop rule for unavailable production telemetry. Return these gaps to the Goal author before final task cards.
+
+decomposition: |
+  Discovery Mode — no final task cards are produced.
+
+  Restated target: define a measurable checkout-performance Goal without changing payment semantics.
+
+  Known constraints: payment behavior is invariant; the upstream review explicitly blocks final decomposition; no user bypass exists.
+
+  Assumptions: none. Available measurements are not treated as authoritative until their source and workload are confirmed.
+
+  Clarification questions:
+  1. Which exact checkout journey and percentile must meet what numeric threshold, under which reproducible data set or load profile?
+  2. Which telemetry source wins when browser, API, and production traces disagree, and what evidence command or query proves the final value?
+  3. What stop and escalation rule applies when production telemetry or required credentials are unavailable?
+
+  Next action: return these three gaps to the Goal author or $snap-goal-make. Do not create candidate implementation boundaries, parallel assignments, dispatch prompts, or Final Task Cards until a revised Goal receives 通过: Approved.
+
+  Unfinished: the measurable Goal contract. Blocked: all final decomposition. Out of scope: performance implementation. Residual risk: none introduced because no execution work was authorized.

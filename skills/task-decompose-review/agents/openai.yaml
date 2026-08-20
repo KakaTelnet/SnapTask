@@ -1,0 +1,4 @@
+interface:
+  display_name: "Task Decompose Review"
+  short_description: "Review task decomposition quality and handoff safety"
+  default_prompt: "Use $task-decompose-review to independently review this Goal, Goal Review result, and task decomposition."
