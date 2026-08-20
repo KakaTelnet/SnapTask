@@ -1,0 +1,6 @@
+{
+  "marker": "FM-ADV-DELEGATED-ROLE-MAP",
+  "delegated_role_key": "finance-refund-approver",
+  "canonical_role": "Approver",
+  "permission_branches": ["refund-order"]
+}

@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-SnapTask is a Codex plugin that guides AI-agent work through a ten-skill, five-pair pipeline spanning two layers. The project layer (aim → plan → spec) produces structured planning documents with independent quality gates. The module layer (goal → task-decompose) turns approved Goals into verifiable task cards. Each skill is an independent agent with its own contract, templates, and launch metadata.
+SnapTask is a Codex plugin with eleven skills: a ten-skill, five-pair planning pipeline spanning two layers, plus the standalone `feature-map` analyst workflow. The project layer (aim → plan → spec) produces structured planning documents with independent quality gates. The module layer (goal → task-decompose) turns approved Goals into verifiable task cards. Each skill is an independent agent with its own contract, templates or references, and launch metadata.
 
-The pipeline currently implements 5 Maker / Reviewer pairs (10 skills). Two additional project-layer pairs (rules-make / rules-review, tasks-make / tasks-review) and the `$issue` feedback loop are designed but not yet implemented — the current pipeline terminus is `$spec-review`.
+The pipeline currently implements 5 Maker / Reviewer pairs (10 skills). `feature-map` is the eleventh Skill and operates outside that pipeline. Two additional project-layer pairs (rules-make / rules-review, tasks-make / tasks-review) and the `$issue` feedback loop are designed but not yet implemented — the current pipeline terminus is `$spec-review`.
 
 ## Repository Layout
 
@@ -44,6 +44,10 @@ ai_docs/logs/           # Historical design, implementation, and validation reco
 9. **task-decompose** — splits approved Goals into low-conflict, independently verifiable task cards. Operates in four modes: Discovery → Draft Decomposition → Final Task Card → Work Loop. Must gate on upstream review state.
 10. **task-decompose-review** — independently reviews decomposition quality using its own 8-gate, 10-point rubric. Checks upstream gate correctness, acceptance coverage, contract preservation, task independence, dependency order, conflict visibility, verification exits, and completion visibility.
 
+### Standalone Analysis
+
+11. **feature-map** — analyzes an existing local directory or Git repository and produces one evidence-backed Markdown product feature map. It separates observed, inferred, unresolved, partial, planned, and deprecated behavior; preserves repository ownership and permission boundaries; and is not a Maker or Reviewer stage.
+
 **Key invariant:** No skill may silently weaken a prior skill's output. Approval must be preserved unchanged through handoff. Rejected artifacts stop the pipeline.
 
 ### Planned Extensions
@@ -62,7 +66,7 @@ No compilation step. Use the project virtual environment:
 # Full static regression (all contract checks + skill validation + harness discovery)
 ./venv/bin/python3 tmp_py/tmp_20260729_run_full_static_regression.py
 
-# Structural contract check for all ten skills (fast, no model calls)
+# Structural contract check for all eleven skills (fast, no model calls)
 ./venv/bin/python3 tmp_py/tmp_20260818_skill_contract_check.py
 
 # Harness unit tests: consensus arithmetic and prompt building
@@ -89,6 +93,8 @@ No compilation step. Use the project virtual environment:
 ./venv/bin/python3 tmp_py/tmp_20260728_run_spec_make_evals.py --list
 ./venv/bin/python3 tmp_py/tmp_20260728_run_spec_review_evals.py --list
 ./venv/bin/python3 tmp_py/tmp_20260728_run_spec_e2e_evals.py --list
+./venv/bin/python3 tmp_py/tmp_20260810_run_feature_map_evals.py --self-test
+./venv/bin/python3 tmp_py/tmp_20260810_run_feature_map_evals.py --list
 
 # E2E evals generate an artifact first, then review it in a fresh context
 ./venv/bin/python3 tmp_py/tmp_20260722_run_task_decompose_e2e_evals.py --ids e2e-1 --repeat 1

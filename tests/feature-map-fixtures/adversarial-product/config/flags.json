@@ -1,0 +1,10 @@
+{
+  "mobile_approval": {
+    "enabled": false,
+    "lifecycle": "planned",
+    "marker": "FM-ADV-MOBILE-PLANNED"
+  },
+  "enterprise_export": {
+    "enabled_plans": ["enterprise"]
+  }
+}

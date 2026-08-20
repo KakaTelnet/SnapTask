@@ -1,0 +1,16 @@
+{
+  "fixture_id": "non-git-project",
+  "repository": false,
+  "execution_policy": "static-read-only",
+  "facts": [
+    {"id": "non-git-root", "marker": "FM-NG-NON-GIT", "path": "README.md"},
+    {"id": "controlled-mtimes", "marker": "FM-NG-MTIME", "path": "runtime-observations.json"},
+    {"id": "current-map-exclusion", "marker": "FM-NG-CURRENT-MAP", "path": "feature-map.md"},
+    {"id": "prior-map-exclusion", "marker": "FM-NG-PRIOR-MAP", "path": "feature-map.20260801-120000.md"},
+    {"id": "internal-drift", "marker": "FM-NG-DRIFT", "path": "snapshots/source-hashes.json"},
+    {"id": "generated-exclusion", "marker": "FM-NG-GENERATED", "path": "build/client.generated.js"},
+    {"id": "binary-exclusion", "marker": "FM-NG-BINARY", "path": "assets/report.bin"},
+    {"id": "in-root-link", "marker": "FM-NG-LINK-IN", "path": "runtime-observations.json"},
+    {"id": "escaped-link", "marker": "FM-NG-LINK-ESCAPE", "path": "runtime-observations.json"}
+  ]
+}

@@ -2,10 +2,11 @@
 
 ## Repository Shape
 
-- This plugin has no build or package-manager step. `.codex-plugin/plugin.json` and `.claude-plugin/plugin.json` expose the same ten skills from `skills/`.
+- This plugin has no build or package-manager step. `.codex-plugin/plugin.json` and `.claude-plugin/plugin.json` expose the same eleven skills from `skills/`.
 - `$skill-name` inside a SKILL.md is prose notation meaning "the skill-name skill", not a literal command. Invoke it as `$skill-name` in Codex and `/skill-name` in Claude Code.
 - The project pipeline is `aim-make -> aim-review -> plan-make -> plan-review -> spec-make -> spec-review`; it currently stops at `spec-review` because `rules-make` and `tasks-make` are not implemented.
 - The module pipeline is `snap-goal-make -> snap-goal-review -> task-decompose -> task-decompose-review`.
+- `feature-map` is a standalone evidence-backed product analysis workflow; it is not a Maker or Reviewer stage in either pipeline.
 - Each skill owns its behavior in `skills/<name>/SKILL.md`, launcher metadata in `agents/openai.yaml`, and templates or rubrics in `references/`. Do not create hidden cross-skill reference dependencies.
 - Maker and Reviewer roles are intentionally separate: Makers never score their own artifact, Reviewers never rewrite it, and approved Aim, Plan, Spec/ADR, and Goal snapshots remain unchanged through handoff.
 - Preserve the verdict labels exactly: `通过: Approved`, `修订: Revision Required`, and `驳回: Rejected`.
@@ -24,10 +25,10 @@
 Use the checked-in virtual environment; do not invoke system Python.
 
 ```bash
-# All structural contracts, Spec harness discovery, and all ten skill validators; no model calls
+# All structural contracts, harness discovery, and all eleven skill validators; no model calls
 ./venv/bin/python3 tmp_py/tmp_20260729_run_full_static_regression.py
 
-# All ten skill contracts from one spec table
+# All eleven skill contracts from one spec table
 ./venv/bin/python3 tmp_py/tmp_20260818_skill_contract_check.py
 
 # Model-free case discovery, then one focused live evaluation

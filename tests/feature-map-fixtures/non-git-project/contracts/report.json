@@ -1,0 +1,5 @@
+{
+  "contract_id": "account-report",
+  "source_revision": 2,
+  "output": "report:<account-id>:revision-2"
+}

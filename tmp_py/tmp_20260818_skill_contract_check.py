@@ -157,6 +157,42 @@ SPEC: dict[str, dict] = {
             "cli_flags": ['--ids', '--list', '--repeat'],
         },
     },
+    "feature-map": {
+        "role": "analyst",
+        "sections": (
+            "Establish the input",
+            "Preserve ownership",
+            "Follow the per-turn loop",
+            "Load references by phase",
+            "Gate permissions",
+            "Complete and respond",
+        ),
+        "references": [
+            "analysis-protocol.md",
+            "dialogue-state-machine.md",
+            "discovery-playbook.md",
+            "evidence-model.md",
+            "investigation-contract.md",
+            "output-contract.md",
+        ],
+        "cases": {
+            "file": "feature-map-cases.json",
+            "schema_version": 1,
+            "min": 26,
+        },
+        "harness": {
+            "module": "tmp_20260810_run_feature_map_evals.py",
+            "callables": ["load_cases_payload", "run_self_tests"],
+            "cli_flags": [
+                "--self-test",
+                "--list",
+                "--forward",
+                "--validate-existing",
+                "--ids",
+                "--repeat",
+            ],
+        },
+    },
     "snap-goal-make": {
         "role": "maker",
         "references": ["goal-template.md"],
@@ -228,7 +264,9 @@ SPEC: dict[str, dict] = {
     },
 }
 
-REFERENCE_PATTERN = re.compile(r"`references/([^`]+)`")
+REFERENCE_PATTERN = re.compile(
+    r"`references/([^`]+)`|\(references/([^)]+)\)"
+)
 SKILL_REF_PATTERN = re.compile(r"\$([a-z][a-z-]*)")
 # Skill references that name a document variable rather than a skill.
 NON_SKILL_REFS = {"aim", "plan", "spec", "goal", "issue"}
@@ -272,7 +310,12 @@ def check_skill(name: str, spec: dict, failures: list[str]) -> None:
 
     # Every referenced reference file must exist, and every declared one must
     # actually be referenced.
-    referenced = set(REFERENCE_PATTERN.findall(text))
+    referenced = {
+        item
+        for match in REFERENCE_PATTERN.findall(text)
+        for item in match
+        if item
+    }
     for item in referenced:
         if not (skill_dir / "references" / item).is_file():
             failures.append(f"{name}: references/{item} named in SKILL.md but absent")
@@ -294,9 +337,11 @@ def check_skill(name: str, spec: dict, failures: list[str]) -> None:
                 failures.append(f"{name}: missing verdict label {verdict!r}")
         if "审核结果" not in text:
             failures.append(f"{name}: no 审核结果 verdict line in output contract")
-    else:
+    elif role == "maker":
         if "Do not score" not in text and "do not judge their quality" not in text:
             failures.append(f"{name}: Maker does not declare the no-self-scoring boundary")
+    elif role != "analyst":
+        failures.append(f"{name}: unsupported role {role!r}")
 
     # Launcher metadata.
     agent = skill_dir / "agents" / "openai.yaml"

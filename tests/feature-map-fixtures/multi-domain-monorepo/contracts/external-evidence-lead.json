@@ -1,0 +1,8 @@
+{
+  "marker": "FM-MONO-EXTERNAL-LEAD",
+  "lead_id": "external-cancellation-tax-spec",
+  "url": "https://specs.example.invalid/billing/cancellation-tax-v2.json",
+  "materiality": "material",
+  "claim_ids": ["cancel-subscription.data-effects"],
+  "access": "permission-required"
+}

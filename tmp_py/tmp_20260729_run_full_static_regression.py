@@ -27,7 +27,7 @@ def find_quick_validate() -> Path | None:
     return next((p for p in QUICK_VALIDATE_CANDIDATES if p.is_file()), None)
 
 CONTRACTS = [
-    # One data-driven structural check covers all ten skills, their references,
+    # One data-driven structural check covers all eleven skills, their references,
     # templates, case corpora, fixture loaders, and harness APIs.
     "tmp_py/tmp_20260818_skill_contract_check.py",
     # These unit-test harness Python (consensus arithmetic, prompt building),
@@ -41,12 +41,19 @@ CONTRACTS = [
     "tmp_py/tmp_20260728_spec_make_consensus_contract.py",
     "tmp_py/tmp_20260728_spec_review_consensus_contract.py",
     "tmp_py/tmp_20260728_spec_e2e_contract.py",
+    "tmp_py/tmp_20260810_feature_map_contract.py",
+    "tmp_py/tmp_20260810_feature_map_tool_contract.py",
 ]
 
 HARNESS_LISTS = [
     "tmp_py/tmp_20260728_run_spec_make_evals.py",
     "tmp_py/tmp_20260728_run_spec_review_evals.py",
     "tmp_py/tmp_20260728_run_spec_e2e_evals.py",
+    "tmp_py/tmp_20260810_run_feature_map_evals.py",
+]
+
+HARNESS_SELF_TESTS = [
+    "tmp_py/tmp_20260810_run_feature_map_evals.py",
 ]
 
 SKILLS = [
@@ -60,6 +67,7 @@ SKILLS = [
     "spec-review",
     "task-decompose",
     "task-decompose-review",
+    "feature-map",
 ]
 
 
@@ -88,6 +96,10 @@ def main() -> int:
         results.append(run(script, [sys.executable, script]))
     for harness in HARNESS_LISTS:
         results.append(run(f"{harness} --list", [sys.executable, harness, "--list"]))
+    for harness in HARNESS_SELF_TESTS:
+        results.append(
+            run(f"{harness} --self-test", [sys.executable, harness, "--self-test"])
+        )
 
     quick_validate = find_quick_validate()
     if quick_validate is None:

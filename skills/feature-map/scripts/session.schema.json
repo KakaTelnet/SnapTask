@@ -1,0 +1,325 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksnaptask.local/schemas/feature-map/session.schema.json",
+  "title": "Feature Map session state",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "protocol_version",
+    "session_id",
+    "snapshot_id",
+    "artifact_revision",
+    "current_phase",
+    "focus_lock",
+    "decisions",
+    "pending_question",
+    "task_registry",
+    "failure_registry",
+    "artifact_registry",
+    "degradations",
+    "invalidations",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "protocol_version": {"const": "1.0"},
+    "session_id": {"type": "string", "minLength": 1},
+    "snapshot_id": {
+      "anyOf": [
+        {"type": "null"},
+        {"type": "string", "minLength": 1}
+      ]
+    },
+    "artifact_revision": {"type": "integer", "minimum": 0},
+    "current_phase": {
+      "type": "string",
+      "enum": [
+        "INPUT_CONFIRMATION",
+        "SNAPSHOT",
+        "GOVERNANCE",
+        "INVENTORY",
+        "INITIAL_RECONNAISSANCE",
+        "PRODUCT_MODEL",
+        "INVESTIGATION_PLANNING",
+        "DOMAIN_INVESTIGATION",
+        "NORMALIZATION",
+        "EVIDENCE_ADJUDICATION",
+        "DEEP_RESEARCH",
+        "OMISSION_AUDIT",
+        "FINAL_VALIDATION",
+        "RENDER",
+        "COMPLETE"
+      ]
+    },
+    "focus_lock": {"type": "object"},
+    "decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}},
+    "pending_question": {
+      "anyOf": [
+        {"type": "null"},
+        {"$ref": "#/$defs/pending_question"}
+      ]
+    },
+    "task_registry": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/task"}
+    },
+    "failure_registry": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/failure"}
+    },
+    "artifact_registry": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/artifact"}
+    },
+    "degradations": {"type": "array", "items": {"type": "object"}},
+    "invalidations": {"type": "array", "items": {"$ref": "#/$defs/invalidation"}},
+    "created_at": {"type": "string", "format": "date-time"},
+    "updated_at": {"type": "string", "format": "date-time"}
+  },
+  "$defs": {
+    "decision": {
+      "type": "object",
+      "required": [
+        "decision_id",
+        "decision_key",
+        "question",
+        "original_answer",
+        "conclusion",
+        "affected_phases",
+        "decision_dependencies",
+        "revision",
+        "valid",
+        "confirmed_at",
+        "supersedes_decision_id"
+      ],
+      "properties": {
+        "decision_id": {"type": "string", "minLength": 1},
+        "decision_key": {"type": "string", "minLength": 1},
+        "question": {"type": "string", "minLength": 1},
+        "affected_phases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "INPUT_CONFIRMATION",
+              "SNAPSHOT",
+              "GOVERNANCE",
+              "INVENTORY",
+              "INITIAL_RECONNAISSANCE",
+              "PRODUCT_MODEL",
+              "INVESTIGATION_PLANNING",
+              "DOMAIN_INVESTIGATION",
+              "NORMALIZATION",
+              "EVIDENCE_ADJUDICATION",
+              "DEEP_RESEARCH",
+              "OMISSION_AUDIT",
+              "FINAL_VALIDATION",
+              "RENDER",
+              "COMPLETE"
+            ]
+          }
+        },
+        "decision_dependencies": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "revision": {"type": "integer", "minimum": 1},
+        "valid": {"type": "boolean"},
+        "confirmed_at": {"type": "string", "format": "date-time"},
+        "supersedes_decision_id": {
+          "anyOf": [{"type": "null"}, {"type": "string", "minLength": 1}]
+        },
+        "focus_field": {"type": "string", "minLength": 1}
+        ,"decision_type": {"enum": ["PERMISSION", "EXTERNAL_ACCESS", "HUMAN_REVIEW_BLOCKING"]}
+        ,"task_id": {"type": "string", "minLength": 1}
+        ,"action": {"type": "string", "minLength": 1}
+        ,"target": {"type": "string", "minLength": 1}
+        ,"scope": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+        ,"outcome": {"enum": ["APPROVED", "DENIED"]}
+      },
+      "allOf": [{
+        "if": {
+          "properties": {
+            "decision_type": {
+              "enum": ["PERMISSION", "EXTERNAL_ACCESS", "HUMAN_REVIEW_BLOCKING"]
+            }
+          },
+          "required": ["decision_type"]
+        },
+        "then": {
+          "required": ["decision_type", "task_id", "action", "target", "scope", "outcome"]
+        }
+      }],
+      "additionalProperties": true
+    },
+    "pending_question": {
+      "type": "object",
+      "required": ["question_id", "decision_key", "prompt"],
+      "properties": {
+        "question_id": {"type": "string", "minLength": 1},
+        "decision_key": {"type": "string", "minLength": 1},
+        "prompt": {"type": "string", "minLength": 1},
+        "focus_field": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "permission": {
+      "type": "object",
+      "required": ["permission_id", "task_id", "status", "expected_decision_type", "action", "target", "scope", "requested_at"],
+      "properties": {
+        "permission_id": {"type": "string", "minLength": 1},
+        "task_id": {"type": "string", "minLength": 1},
+        "status": {"enum": ["REQUESTED", "RESOLVED"]},
+        "expected_decision_type": {"enum": ["PERMISSION", "EXTERNAL_ACCESS"]},
+        "action": {"type": "string", "minLength": 1},
+        "target": {"type": "string", "minLength": 1},
+        "scope": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "outcome": {"enum": ["APPROVED", "DENIED"]},
+        "decision_id": {"type": "string", "minLength": 1},
+        "requested_at": {"type": "string", "format": "date-time"},
+        "resolved_at": {"type": "string", "format": "date-time"}
+      },
+      "allOf": [{
+        "if": {"properties": {"status": {"const": "RESOLVED"}}, "required": ["status"]},
+        "then": {"required": ["outcome", "decision_id", "resolved_at"]}
+      }],
+      "additionalProperties": true
+    },
+    "task": {
+      "type": "object",
+      "required": [
+        "task_id", "session_id", "snapshot_id", "protocol_version", "status",
+        "task_type", "assigned_subagent_id", "creation_reason", "priority", "independence_group",
+        "blinded_from_task_ids", "business_domain", "business_objects", "target_roles",
+        "assigned_investigation_item_ids", "processed_investigation_item_ids",
+        "invalidated_investigation_item_ids", "assigned_product_surfaces",
+        "relevant_states_entities", "channels", "neighboring_domain_interfaces",
+        "explicit_exclusions", "primary_scope", "authorized_lookup_scope",
+        "prohibited_scope", "permissions", "decision_dependencies", "correction_count",
+        "invalidated"
+      ],
+      "properties": {
+        "task_id": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "snapshot_id": {"type": "string", "minLength": 1},
+        "protocol_version": {"const": "1.0"},
+        "status": {
+          "enum": [
+            "PLANNED",
+            "READY",
+            "RUNNING",
+            "WAITING_PERMISSION",
+            "SUBMITTED",
+            "CORRECTION_REQUESTED",
+            "REFERRED",
+            "ACCEPTED",
+            "BLOCKED"
+          ]
+        },
+        "task_type": {"type": "string", "minLength": 1},
+        "assigned_subagent_id": {"type": "string", "minLength": 1},
+        "creation_reason": {"type": "string", "minLength": 1},
+        "priority": {"type": "string", "minLength": 1},
+        "independence_group": {"type": "string", "minLength": 1},
+        "blinded_from_task_ids": {"type": "array", "items": {"type": "string"}},
+        "business_domain": {"type": "string", "minLength": 1},
+        "business_objects": {"type": "array", "items": {"type": "string"}},
+        "target_roles": {"type": "array", "items": {"type": "string"}},
+        "assigned_investigation_item_ids": {"type": "array", "items": {"type": "string"}},
+        "processed_investigation_item_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "invalidated_investigation_item_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "assigned_product_surfaces": {"type": "array", "items": {"type": "string"}},
+        "relevant_states_entities": {"type": "array", "items": {"type": "string"}},
+        "channels": {"type": "array", "items": {"type": "string"}},
+        "neighboring_domain_interfaces": {"type": "array", "items": {"type": "string"}},
+        "explicit_exclusions": {"type": "array", "items": {"type": "string"}},
+        "primary_scope": {"type": "array", "items": {"type": "string"}},
+        "authorized_lookup_scope": {"type": "array", "items": {"type": "string"}},
+        "prohibited_scope": {"type": "array", "items": {"type": "string"}},
+        "decision_dependencies": {"type": "array", "items": {"type": "string"}},
+        "correction_count": {"type": "integer", "minimum": 0, "maximum": 1},
+        "invalidated": {"type": "boolean"},
+        "accepted_packet_id": {"type": "string", "minLength": 1},
+        "accepted_packet_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "accepted_packet_artifact_revision": {"type": "integer", "minimum": 0},
+        "permissions": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/permission"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "artifact": {
+      "type": "object",
+      "required": [
+        "artifact_id",
+        "artifact_type",
+        "status",
+        "session_id",
+        "snapshot_id",
+        "schema_version",
+        "producing_phase",
+        "decision_dependencies",
+        "task_dependencies",
+        "role_dependencies",
+        "artifact_revision",
+        "revision"
+      ],
+      "properties": {
+        "artifact_id": {"type": "string", "minLength": 1},
+        "artifact_type": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "snapshot_id": {
+          "anyOf": [{"type": "null"}, {"type": "string", "minLength": 1}]
+        },
+        "schema_version": {"const": 1},
+        "producing_phase": {
+          "type": "string",
+          "enum": [
+            "INPUT_CONFIRMATION",
+            "SNAPSHOT",
+            "GOVERNANCE",
+            "INVENTORY",
+            "INITIAL_RECONNAISSANCE",
+            "PRODUCT_MODEL",
+            "INVESTIGATION_PLANNING",
+            "DOMAIN_INVESTIGATION",
+            "NORMALIZATION",
+            "EVIDENCE_ADJUDICATION",
+            "DEEP_RESEARCH",
+            "OMISSION_AUDIT",
+            "FINAL_VALIDATION",
+            "RENDER",
+            "COMPLETE"
+          ]
+        },
+        "artifact_revision": {"type": "integer", "minimum": 0},
+        "decision_dependencies": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "task_dependencies": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "role_dependencies": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "revision": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": true
+    },
+    "failure": {
+      "type": "object",
+      "required": ["failure_id"],
+      "properties": {
+        "failure_id": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "invalidation": {
+      "type": "object",
+      "required": ["invalidation_id", "cause", "artifact_ids", "task_ids", "recorded_at"],
+      "properties": {
+        "invalidation_id": {"type": "string", "minLength": 1},
+        "cause": {"type": "object"},
+        "artifact_ids": {"type": "array", "items": {"type": "string"}},
+        "task_ids": {"type": "array", "items": {"type": "string"}},
+        "recorded_at": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    }
+  }
+}
