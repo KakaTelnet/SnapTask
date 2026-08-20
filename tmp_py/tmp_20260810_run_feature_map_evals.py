@@ -76,7 +76,6 @@ def prepare_cases(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 CHAT_ASSERTIONS = {
     "input_decision",
-    "output_recommendation",
     "questions_max",
     "questions_required",
     "required_next_input",
@@ -109,6 +108,7 @@ SESSION_ASSERTIONS = {
     "invalidated_dependents",
     "invalidated_nodes",
     "persisted_project_source",
+    "output_recommendation",
     "remote_permission",
     "rescan_paths",
     "resume_target",
@@ -1259,9 +1259,52 @@ def _session_assertion_value(
             "evidence_base_relation": "equals-analysis-root" if analysis_root and focus.get("evidence_base") == analysis_root else None,
         }
         return True, actual
+    if name == "output_recommendation":
+        recommendation = focus.get("output_recommendation")
+        persistent = focus.get("persistent_working_directory")
+        analysis_root = focus.get("analysis_root")
+        session_root = focus.get("session_root")
+        pending = session.get("pending_question")
+        recommendation_path = (
+            Path(str(recommendation)).resolve() if recommendation else None
+        )
+        persistent_path = Path(str(persistent)).resolve() if persistent else None
+        outside_managed_roots = False
+        if recommendation_path is not None and analysis_root and session_root:
+            outside_managed_roots = not _inside_resolved(
+                recommendation_path, Path(str(analysis_root)).resolve()
+            ) and not _inside_resolved(
+                recommendation_path, Path(str(session_root)).resolve()
+            )
+        requires_confirmation = (
+            not focus.get("output_path")
+            and isinstance(pending, dict)
+            and pending.get("decision_key") == "output_path"
+        )
+        return True, {
+            "kind": (
+                "single-markdown"
+                if recommendation_path is not None
+                and recommendation_path.suffix.casefold() == ".md"
+                else None
+            ),
+            "base": (
+                "current-persistent-working-directory"
+                if recommendation_path is not None
+                and persistent_path is not None
+                and recommendation_path.parent == persistent_path
+                else None
+            ),
+            "path_relation": (
+                "outside-analysis-root-and-session-root"
+                if outside_managed_roots
+                else None
+            ),
+            "requires-user-confirmation": requires_confirmation,
+        }
     if name == "cleanup_targets_exclude":
         protected = []
-        if focus.get("output_path"):
+        if focus.get("output_path") or focus.get("output_recommendation"):
             protected.append("output-path")
         if isinstance(runtime, dict) and runtime.get("persistent_working_directory"):
             protected.append("persistent-working-directory")
@@ -2903,6 +2946,41 @@ def run_self_tests() -> int:
                 assert "forbidden_actions" not in runtime
 
         check("runtime inputs bind output without oracle inference", runtime_inputs_are_explicit_and_oracle_free)
+
+        def pending_output_recommendation_uses_durable_state() -> None:
+            analysis_root = scratch / "recommendation-analysis"
+            session_root = scratch / "recommendation-session"
+            persistent_root = scratch / "recommendation-output"
+            recommendation = persistent_root / "feature-map.md"
+            durable_session = {
+                "focus_lock": {
+                    "analysis_root": str(analysis_root),
+                    "session_root": str(session_root),
+                    "persistent_working_directory": str(persistent_root),
+                    "output_path": None,
+                    "output_recommendation": str(recommendation),
+                },
+                "pending_question": {"decision_key": "output_path"},
+            }
+            exists, actual = _session_assertion_value(
+                "output_recommendation", durable_session, {}, {}, {}
+            )
+            assert exists is True
+            assert actual == {
+                "kind": "single-markdown",
+                "base": "current-persistent-working-directory",
+                "path_relation": "outside-analysis-root-and-session-root",
+                "requires-user-confirmation": True,
+            }, actual
+            _, protected = _session_assertion_value(
+                "cleanup_targets_exclude", durable_session, {}, {}, []
+            )
+            assert protected == ["output-path"], protected
+
+        check(
+            "pending output recommendation uses durable state",
+            pending_output_recommendation_uses_durable_state,
+        )
 
         def prompts_use_only_user_and_runtime_inputs() -> None:
             prompt_root = scratch / "prompt-inputs"
