@@ -1,0 +1,4 @@
+interface:
+  display_name: "Snap Plan Make"
+  short_description: "Turn an approved Scope into an optional product Plan"
+  default_prompt: "Use $snap-plan-make to plan this approved Scope before architecture design."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Snap Scope Make"
+  short_description: "Turn intent into a confirmed product Scope"
+  default_prompt: "Use $snap-scope-make to clarify and draft a project Scope before independent review."

@@ -233,7 +233,7 @@ def main() -> int:
         if case["id"] == "approved-api-docs-zh":
             assert "连续 10 名新工程师" in str(case["plan"])
         prompt = build_generation_prompt(case)
-        assert "skills/spec-make/SKILL.md" in prompt
+        assert "skills/snap-spec-make/SKILL.md" in prompt
         assert str(case["aim"]) in prompt
         assert str(case["plan"]) in prompt
         # Every ordered ledger block must reach the Maker prompt verbatim.

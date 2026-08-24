@@ -123,7 +123,7 @@ def build_prompt(case: dict[str, object], control: bool) -> str:
         )
     else:
         instruction = (
-            "First read and follow skills/task-decompose-review/SKILL.md and every reference "
+            "First read and follow skills/snap-task-decompose-review/SKILL.md and every reference "
             "it requires. Do not inspect unrelated repository files. Review only; do not execute "
             "or rewrite the decomposition unless the request explicitly asks for a separate "
             "reference revision."

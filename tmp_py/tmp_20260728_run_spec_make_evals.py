@@ -100,7 +100,7 @@ def build_prompt(case: dict[str, object]) -> str:
         else "Respond in Chinese while preserving supplied English identifiers."
     )
     return (
-        "First read and follow skills/spec-make/SKILL.md and every reference it requires. "
+        "First read and follow skills/snap-spec-make/SKILL.md and every reference it requires. "
         "Use only the supplied request and named Spec contract files; do not inspect unrelated "
         "repository files. Create or revise only; do not independently review the Spec. "
         f"{language_instruction}\n\n"

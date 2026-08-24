@@ -1,0 +1,4 @@
+interface:
+  display_name: "Snap Plan Review"
+  short_description: "Independently review an optional product Plan"
+  default_prompt: "Use $snap-plan-review to assess this Plan against its approved Scope."

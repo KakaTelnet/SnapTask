@@ -73,7 +73,7 @@ class TaskDecomposeReviewConsensusContract(unittest.TestCase):
         guided = build_prompt(case, control=False)
         control = build_prompt(case, control=True)
 
-        self.assertIn("skills/task-decompose-review/SKILL.md", guided)
+        self.assertIn("skills/snap-task-decompose-review/SKILL.md", guided)
         self.assertNotIn("task-decompose-review", control)
         self.assertIn("Goal artifact", control)
         self.assertIn("Goal Review artifact", control)

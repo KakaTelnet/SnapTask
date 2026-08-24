@@ -11,19 +11,19 @@ Throughout the skill contracts, `$skill-name` is prose notation meaning "the ski
 ### Project planning
 
 ```text
-$aim-make -> $aim-review -> $plan-make -> $plan-review -> $spec-make -> $spec-review
+$snap-scope-make -> $snap-scope-review -> [$snap-plan-make -> $snap-plan-review] -> $snap-spec-make -> $snap-spec-review
 ```
 
-- Aim defines users, value, boundaries, and success criteria.
-- Plan defines priorities, journeys, delivery phases, non-functional requirements, and risks.
+- Scope defines users, value, boundaries, success criteria, hard constraints, and critical assumptions as one required direction gate.
+- Plan is an optional product-planning gate for priorities, journeys, phases, NFRs, and delivery risks. If created, it must be approved before Spec.
 - Spec defines architecture, module and data ownership, interfaces, deployment, and ADRs.
 
-The project pipeline currently ends at `$spec-review`. The planned Rules and Tasks skill pairs are not implemented.
+After `$snap-spec-review`, the approved bundle is technical authority. `$snap-spec-to-goals` is planned but not yet installed.
 
 ### Module execution
 
 ```text
-$snap-goal-make -> $snap-goal-review -> $task-decompose -> $task-decompose-review
+$snap-goal-make -> $snap-goal-review -> $snap-task-decompose -> $snap-task-decompose-review
 ```
 
 - Goal turns a concrete intent into an outcome or bounded investigation with acceptance evidence.
@@ -32,7 +32,7 @@ $snap-goal-make -> $snap-goal-review -> $task-decompose -> $task-decompose-revie
 ### Existing-product analysis
 
 ```text
-$feature-map -> evidence-backed Markdown feature map
+$snap-feature-map -> evidence-backed Markdown feature map
 ```
 
 - Feature Map inventories product behavior, roles, surfaces, conditions, and uncertainty from repository evidence.
@@ -53,10 +53,11 @@ Approved artifacts remain unchanged through handoff. Rejected artifacts stop the
 After this plugin is installed and enabled, invoke the skill matching the current stage. Typical starting prompts are:
 
 ```text
-Use $aim-make to turn this project idea into a complete Aim.
+Use $snap-scope-make to turn this project idea into a complete Scope.
+Use $snap-plan-make when an approved Scope needs product planning before architecture design.
 Use $snap-goal-make to turn this module request into a verifiable Goal.
-Use $task-decompose to turn this approved Goal into task cards.
-Use $feature-map to analyze this repository and produce an evidence-backed product feature map.
+Use $snap-task-decompose to turn this approved Goal into task cards.
+Use $snap-feature-map to analyze this repository and produce an evidence-backed product feature map.
 ```
 
 This repository does not currently document a public marketplace installation command. Development-only temporary marketplace paths are not supported installation instructions.

@@ -29,7 +29,7 @@ Choose the entry from the user's current input:
 - Rough intent: start with Intake and Discovery.
 - Existing Goal draft: preserve usable content and ask only about decisions that materially affect the Goal.
 - Review report: follow Result Handling.
-- Approved Goal: hand the unchanged Goal to `$task-decompose` with the review result and evidence expectations.
+- Approved Goal: hand the unchanged Goal to `$snap-task-decompose` with the review result and evidence expectations.
 
 If the request contains several independent initiatives, propose Goal boundaries first and ask the user to choose one. Do not draft one Goal that hides several independent outcomes.
 
@@ -83,7 +83,7 @@ When the consequential decisions are resolved, generate one complete Goal using 
 - Include a role perspective only when it constrains authority, trade-offs, or review criteria.
 - Put every normative user decision in the complete Goal; do not leave one only in conversation context, a summary, or a handoff.
 
-Label the output `Goal Draft` and ask the user to confirm it before review. If the user explicitly skips review, label it `Unreviewed Draft`; do not claim it is execution-ready and do not proactively hand it to task decomposition. An explicit bypass is handled by `$task-decompose` under its own rules.
+Label the output `Goal Draft` and ask the user to confirm it before review. If the user explicitly skips review, label it `Unreviewed Draft`; do not claim it is execution-ready and do not proactively hand it to task decomposition. An explicit bypass is handled by `$snap-task-decompose` under its own rules.
 
 ## Review Handoff
 
@@ -98,7 +98,7 @@ The complete Goal is the sole normative contract. Do not include hidden decision
 
 Consume the Reviewer's existing result without changing its meaning:
 
-- `通过: Approved`: preserve the complete Goal unchanged and hand it, the review result, and evidence expectations to `$task-decompose`.
+- `通过: Approved`: preserve the complete Goal unchanged and hand it, the review result, and evidence expectations to `$snap-task-decompose`.
 - `修订: Revision Required`: use each finding's Problem, Impact, and Revision requirement to ask only for affected decisions. Then regenerate the complete Goal, show it in full, and request user confirmation before another complete review.
 - `驳回: Rejected`: preserve valid background facts, return to defining the outcome or bounded inquiry, and do not cosmetically rewrite the rejected statement.
 
@@ -149,7 +149,7 @@ Use the complete selected form from `references/goal-template.md`, then ask for 
 <the Reviewer result>
 
 下一步:
-- 交给 $task-decompose。
+- 交给 $snap-task-decompose。
 ```
 
 ## Common Mistakes

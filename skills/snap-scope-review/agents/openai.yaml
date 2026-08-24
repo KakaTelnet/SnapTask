@@ -1,0 +1,4 @@
+interface:
+  display_name: "Snap Scope Review"
+  short_description: "Independently review a project Scope"
+  default_prompt: "Use $snap-scope-review to assess the confirmed Scope before architecture work."

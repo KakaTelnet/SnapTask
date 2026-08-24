@@ -1,7 +1,7 @@
 {
   "name": "snaptask",
-  "version": "0.2.0",
-  "description": "Composable skills for project aim, plan, and architecture-spec creation, independent review, AI-agent Goal creation, task decomposition, and verification.",
+  "version": "0.3.0",
+  "description": "Composable skills for managed Scope, optional product planning, architecture-spec creation, independent review, Goal creation, task decomposition, and verification.",
   "author": {
     "name": "KakaTelnet",
     "url": "https://github.com/KakaTelnet"
@@ -15,6 +15,7 @@
     "goal-review",
     "product-planning",
     "plan-review",
+    "scope-review",
     "architecture-spec",
     "spec-review",
     "task-decomposition",

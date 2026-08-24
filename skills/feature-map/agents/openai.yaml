@@ -1,4 +1,0 @@
-interface:
-  display_name: "Feature Map"
-  short_description: "Map product functionality from project evidence"
-  default_prompt: "Use $feature-map to analyze an existing local directory or Git repository and produce an evidence-backed Markdown product feature map."

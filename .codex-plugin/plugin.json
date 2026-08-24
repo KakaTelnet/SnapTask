@@ -1,7 +1,7 @@
 {
   "name": "snaptask",
-  "version": "0.2.0",
-  "description": "Composable Codex skills for project aim, plan, and architecture-spec creation, independent review, AI-agent Goal creation, task decomposition, and verification.",
+  "version": "0.3.0",
+  "description": "Composable Codex skills for managed Scope, optional product planning, architecture-spec creation, independent review, Goal creation, task decomposition, and evidence-backed analysis.",
   "author": {
     "name": "KakaTelnet",
     "url": "https://github.com/KakaTelnet"
@@ -15,6 +15,7 @@
     "goal-review",
     "product-planning",
     "plan-review",
+    "scope-review",
     "architecture-spec",
     "spec-review",
     "task-decomposition",
@@ -25,7 +26,7 @@
   "interface": {
     "displayName": "SnapTask",
     "shortDescription": "Plan, review, decompose, and verify AI-agent work",
-    "longDescription": "SnapTask guides users from rough project intent through independently reviewed Aim, Plan, and architecture Spec documents, then creates verifiable module Goals, decomposes approved work into low-conflict task cards, and independently reviews every handoff boundary.",
+    "longDescription": "SnapTask guides users from rough project intent through an independently reviewed Scope, optional product Plan, and architecture Spec bundle, then creates verifiable module Goals, decomposes approved work into low-conflict task cards, and independently reviews each handoff boundary.",
     "developerName": "KakaTelnet",
     "category": "Developer Tools",
     "capabilities": [
@@ -36,10 +37,12 @@
     "defaultPrompt": [
       "Create a Goal through guided conversation.",
       "Review this Goal before I decompose it.",
-      "Turn this approved Aim into a complete product Plan.",
+      "Turn this project intent into a complete Scope.",
+      "Review this Scope before architecture design.",
+      "Create an optional product Plan for this approved Scope.",
       "Review this Plan before architecture design.",
-      "Turn this approved Plan into a complete architecture Spec and ADR set.",
-      "Review this Spec before project rules are defined.",
+      "Turn this approved Scope into a complete architecture Spec and ADR set.",
+      "Review this Spec before deriving module Goals.",
       "Turn this approved Goal into AI-ready task cards.",
       "Review these task cards before I dispatch them."
     ],

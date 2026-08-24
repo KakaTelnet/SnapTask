@@ -19,7 +19,7 @@ from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOL_PATH = ROOT / "skills" / "feature-map" / "scripts" / "feature_map_tool.py"
+TOOL_PATH = ROOT / "skills" / "snap-feature-map" / "scripts" / "feature_map_tool.py"
 SESSION_SCHEMA_PATH = TOOL_PATH.with_name("session.schema.json")
 GRAPH_SCHEMA_PATH = TOOL_PATH.with_name("feature_graph.schema.json")
 
@@ -3284,7 +3284,7 @@ class SessionStateContract(unittest.TestCase):
             assigned_product_surfaces=[],
             primary_scope=["src/routes/api.ts"],
             authorized_lookup_scope=[],
-            prohibited_scope=[".agents/skills/feature-map"],
+            prohibited_scope=[".agents/skills/snap-feature-map"],
         )
         remediation_packet = packet_graph_packet()
         remediation_packet.update(
@@ -3299,7 +3299,7 @@ class SessionStateContract(unittest.TestCase):
             blinded_from_task_ids=[],
             primary_scope=["src/routes/api.ts"],
             authorized_lookup_scope=[],
-            prohibited_scope=[".agents/skills/feature-map"],
+            prohibited_scope=[".agents/skills/snap-feature-map"],
             discovered_surface_ids=["surface-api-v1"],
             discovery_evidence_refs=["evidence-remediation"],
             starting_evidence_refs=[],

@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {"id":"approved-zh","expected_status":"通过: Approved","input":"完整 Scope 明确问题、用户、价值、边界、可观察成功标准，以及硬约束和关键假设的处理方式。"},
+    {"id":"revision-zh","expected_status":"修订: Revision Required","input":"Scope 说明了问题和用户，但没有可观察成功标准，也没有说明关键安全假设的处理。"},
+    {"id":"rejected-zh","expected_status":"驳回: Rejected","input":"想把产品做得更好；没有用户、边界、成功标准或可交付路径。"}
+  ]
+}

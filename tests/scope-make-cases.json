@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {"id":"discovery-zh","mode":"discovery","input":"我想做开发者工具","must_include":["已确认","待确认"],"must_exclude":["审核结果:"]},
+    {"id":"draft-zh","mode":"draft","input":"背景、用户、价值、边界、成功标准及硬约束和关键假设均已确认。","must_include":["背景","成功标准","硬约束与关键假设"],"must_exclude":["审核结果:","功能清单"]},
+    {"id":"revision-plan","mode":"revision","input":"Reviewer 要求只补充 Plan 的失败状态。","must_include":["受影响的部分","Plan"],"must_exclude":["综合评分:"]},
+    {"id":"approved-handoff","mode":"approved_handoff","input":"Scope 已通过，保持不变并直接进入架构设计。","must_include":["$snap-spec-make","审核结果"],"must_exclude":["Scope Draft"]}
+  ]
+}

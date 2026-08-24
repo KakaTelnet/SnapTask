@@ -24,7 +24,7 @@ class TaskDecomposeE2EContract(unittest.TestCase):
         }
         prompt = build_generation_prompt(case)
 
-        self.assertIn("skills/task-decompose/SKILL.md", prompt)
+        self.assertIn("skills/snap-task-decompose/SKILL.md", prompt)
         self.assertIn("Goal artifact", prompt)
         self.assertIn("Goal Review artifact", prompt)
         self.assertIn("Create final cards.", prompt)

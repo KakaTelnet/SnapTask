@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spec Review"
+  short_description: "Review architecture specs for safe downstream handoff"
+  default_prompt: "Use $snap-spec-review to assess this architecture Spec bundle without rewriting it."

@@ -27,17 +27,15 @@ def find_quick_validate() -> Path | None:
     return next((p for p in QUICK_VALIDATE_CANDIDATES if p.is_file()), None)
 
 CONTRACTS = [
-    # One data-driven structural check covers all eleven skills, their references,
+    # One data-driven structural check covers all current Skills, their references,
     # templates, case corpora, fixture loaders, and harness APIs.
     "tmp_py/tmp_20260818_skill_contract_check.py",
+    "tmp_py/tmp_20260821_snaptask_state_contract.py",
     # These unit-test harness Python (consensus arithmetic, prompt building),
     # not skill prose, so they stay separate.
     "tmp_py/tmp_20260721_goal_review_consensus_contract.py",
     "tmp_py/tmp_20260722_task_decompose_review_consensus_contract.py",
     "tmp_py/tmp_20260722_task_decompose_e2e_contract.py",
-    "tmp_py/tmp_20260728_plan_make_consensus_contract.py",
-    "tmp_py/tmp_20260727_plan_review_consensus_contract.py",
-    "tmp_py/tmp_20260727_plan_e2e_contract.py",
     "tmp_py/tmp_20260728_spec_make_consensus_contract.py",
     "tmp_py/tmp_20260728_spec_review_consensus_contract.py",
     "tmp_py/tmp_20260728_spec_e2e_contract.py",
@@ -46,6 +44,8 @@ CONTRACTS = [
 ]
 
 HARNESS_LISTS = [
+    "tmp_py/tmp_20260821_run_scope_evals.py",
+    "tmp_py/tmp_20260824_run_plan_evals.py",
     "tmp_py/tmp_20260728_run_spec_make_evals.py",
     "tmp_py/tmp_20260728_run_spec_review_evals.py",
     "tmp_py/tmp_20260728_run_spec_e2e_evals.py",
@@ -57,17 +57,17 @@ HARNESS_SELF_TESTS = [
 ]
 
 SKILLS = [
-    "aim-make",
-    "aim-review",
-    "plan-make",
-    "plan-review",
+    "snap-scope-make",
+    "snap-scope-review",
+    "snap-plan-make",
+    "snap-plan-review",
     "snap-goal-make",
     "snap-goal-review",
-    "spec-make",
-    "spec-review",
-    "task-decompose",
-    "task-decompose-review",
-    "feature-map",
+    "snap-spec-make",
+    "snap-spec-review",
+    "snap-task-decompose",
+    "snap-task-decompose-review",
+    "snap-feature-map",
 ]
 
 
@@ -95,7 +95,11 @@ def main() -> int:
     for script in CONTRACTS:
         results.append(run(script, [sys.executable, script]))
     for harness in HARNESS_LISTS:
-        results.append(run(f"{harness} --list", [sys.executable, harness, "--list"]))
+        if harness.endswith(("tmp_20260821_run_scope_evals.py", "tmp_20260824_run_plan_evals.py")):
+            for role in ("make", "review"):
+                results.append(run(f"{harness} --role {role} --list", [sys.executable, harness, "--role", role, "--list"]))
+        else:
+            results.append(run(f"{harness} --list", [sys.executable, harness, "--list"]))
     for harness in HARNESS_SELF_TESTS:
         results.append(
             run(f"{harness} --self-test", [sys.executable, harness, "--self-test"])
