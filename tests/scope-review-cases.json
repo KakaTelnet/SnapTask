@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {"id":"approved-zh","expected_status":"通过: Approved","input":"完整 Aim 和 Plan 均明确问题、用户、价值、边界、可观察成功标准、P0、NFR、旅程、阶段与风险。"},
+    {"id":"revision-zh","expected_status":"修订: Revision Required","input":"Aim 完整，但 Plan 没有失败状态或阶段退出条件。"},
+    {"id":"rejected-zh","expected_status":"驳回: Rejected","input":"想把产品做得更好；没有用户、边界、成功标准或可交付路径。"}
+  ]
+}

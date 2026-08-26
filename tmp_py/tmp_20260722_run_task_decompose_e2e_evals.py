@@ -65,7 +65,7 @@ def language_instruction(language: str) -> str:
 def build_generation_prompt(case: dict[str, object]) -> str:
     """Build a generator prompt without leaking downstream reviewer expectations."""
     return (
-        "First read and follow skills/task-decompose/SKILL.md and every reference it requires. "
+        "First read and follow skills/snap-task-decompose/SKILL.md and every reference it requires. "
         "Use only the supplied artifacts; do not inspect unrelated repository files. Choose the "
         "mode required by the upstream Goal Review state and user request. Preserve all Goal "
         "boundaries, invariants, evidence requirements, source priorities, and stop rules. "

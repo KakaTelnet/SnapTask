@@ -14,37 +14,37 @@ from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL_PATH = ROOT / "skills" / "feature-map" / "SKILL.md"
-LAUNCHER_PATH = ROOT / "skills" / "feature-map" / "agents" / "openai.yaml"
+SKILL_PATH = ROOT / "skills" / "snap-feature-map" / "SKILL.md"
+LAUNCHER_PATH = ROOT / "skills" / "snap-feature-map" / "agents" / "openai.yaml"
 ANALYSIS_PROTOCOL_PATH = (
-    ROOT / "skills" / "feature-map" / "references" / "analysis-protocol.md"
+    ROOT / "skills" / "snap-feature-map" / "references" / "analysis-protocol.md"
 )
 DISCOVERY_PLAYBOOK_PATH = (
-    ROOT / "skills" / "feature-map" / "references" / "discovery-playbook.md"
+    ROOT / "skills" / "snap-feature-map" / "references" / "discovery-playbook.md"
 )
-EVIDENCE_MODEL_PATH = ROOT / "skills" / "feature-map" / "references" / "evidence-model.md"
+EVIDENCE_MODEL_PATH = ROOT / "skills" / "snap-feature-map" / "references" / "evidence-model.md"
 DIALOGUE_STATE_MACHINE_PATH = (
-    ROOT / "skills" / "feature-map" / "references" / "dialogue-state-machine.md"
+    ROOT / "skills" / "snap-feature-map" / "references" / "dialogue-state-machine.md"
 )
 INVESTIGATION_CONTRACT_PATH = (
-    ROOT / "skills" / "feature-map" / "references" / "investigation-contract.md"
+    ROOT / "skills" / "snap-feature-map" / "references" / "investigation-contract.md"
 )
 OUTPUT_CONTRACT_PATH = (
-    ROOT / "skills" / "feature-map" / "references" / "output-contract.md"
+    ROOT / "skills" / "snap-feature-map" / "references" / "output-contract.md"
 )
-TOOL_PATH = ROOT / "skills" / "feature-map" / "scripts" / "feature_map_tool.py"
+TOOL_PATH = ROOT / "skills" / "snap-feature-map" / "scripts" / "feature_map_tool.py"
 TOOL_CONTRACT_PATH = ROOT / "tmp_py" / "tmp_20260810_feature_map_tool_contract.py"
-SESSION_SCHEMA_PATH = ROOT / "skills" / "feature-map" / "scripts" / "session.schema.json"
-GRAPH_SCHEMA_PATH = ROOT / "skills" / "feature-map" / "scripts" / "feature_graph.schema.json"
+SESSION_SCHEMA_PATH = ROOT / "skills" / "snap-feature-map" / "scripts" / "session.schema.json"
+GRAPH_SCHEMA_PATH = ROOT / "skills" / "snap-feature-map" / "scripts" / "feature_graph.schema.json"
 
-EXPECTED_FRONTMATTER = """name: feature-map
+EXPECTED_FRONTMATTER = """name: snap-feature-map
 description: Use when mapping, inventorying, discovering, or documenting all product functionality in an existing local directory or Git repository, especially when roles, channels, runtime wiring, evidence, feature states, confidence, or coverage must be reconciled into one Markdown feature map."""
 
 EXPECTED_LAUNCHER = (
     'interface:\n'
     '  display_name: "Feature Map"\n'
     '  short_description: "Map product functionality from project evidence"\n'
-    '  default_prompt: "Use $feature-map to analyze an existing local directory or Git '
+    '  default_prompt: "Use $snap-feature-map to analyze an existing local directory or Git '
     'repository and produce an evidence-backed Markdown product feature map."'
 )
 
@@ -1335,10 +1335,10 @@ class FeatureMapSkillContract(unittest.TestCase):
                 self.assertIn(normalize_prose(clause), normalized_body)
 
     def test_required_files_exist(self) -> None:
-        self.assertTrue(SKILL_PATH.is_file(), "Missing required file: skills/feature-map/SKILL.md")
+        self.assertTrue(SKILL_PATH.is_file(), "Missing required file: skills/snap-feature-map/SKILL.md")
         self.assertTrue(
             LAUNCHER_PATH.is_file(),
-            "Missing required file: skills/feature-map/agents/openai.yaml",
+            "Missing required file: skills/snap-feature-map/agents/openai.yaml",
         )
 
     def test_frontmatter_is_exact_and_contains_only_name_description(self) -> None:

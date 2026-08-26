@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SnapTask managed review record v1",
+  "type": "object",
+  "required": ["artifact", "revision", "verdict", "reviewed_at", "review_sha256"],
+  "properties": {
+    "artifact": {"enum": ["scope", "spec"]},
+    "revision": {"type": "string", "pattern": "^(scope|spec)-r[0-9]{4,}$"},
+    "verdict": {"enum": ["通过: Approved", "修订: Revision Required", "驳回: Rejected"]},
+    "reviewed_at": {"type": "string", "format": "date-time"},
+    "review_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+  },
+  "additionalProperties": false
+}

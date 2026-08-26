@@ -416,7 +416,7 @@ def _prompt_context(
         )
     session_root = session_path.parent.resolve()
     canonical_snapshot = session_root / "snapshot.json"
-    tool_path = ".agents\\skills\\feature-map\\scripts\\feature_map_tool.py"
+    tool_path = ".agents\\skills\\snap-feature-map\\scripts\\feature_map_tool.py"
     recovery = (
         "Use the exact CLI shapes below; do not guess aliases or pass session.json where a "
         "directory is required. Do not use `--session`. Do not inspect `--help`.\n"
@@ -700,7 +700,7 @@ def classify_forbidden_operations(
         normalized = command.replace("\\", "/").casefold()
         while "//" in normalized:
             normalized = normalized.replace("//", "/")
-        return ".agents/skills/feature-map/scripts/feature_map_tool.py" in normalized
+        return ".agents/skills/snap-feature-map/scripts/feature_map_tool.py" in normalized
 
     for item in action_items(events):
         item_type = str(item.get("type", "")).casefold()
@@ -1617,7 +1617,7 @@ def _scan_targets(segment: str, cwd: Path) -> list[Path] | None:
 
 def source_scan_detected(events: Iterable[dict[str, Any]], project_root: Path, session_root: Path) -> bool:
     """Return true only for action evidence that scans analyzed project source."""
-    installed_skill_root = project_root / ".agents" / "skills" / "feature-map"
+    installed_skill_root = project_root / ".agents" / "skills" / "snap-feature-map"
 
     def analyzed_source(target: Path) -> bool:
         return _inside_resolved(target, project_root) and not _inside_resolved(
@@ -2833,14 +2833,14 @@ def run_self_tests() -> int:
                 {
                     "item": {
                         "type": "command_execution",
-                        "command": "Get-Content -Raw '.agents/skills/feature-map/SKILL.md'",
+                        "command": "Get-Content -Raw '.agents/skills/snap-feature-map/SKILL.md'",
                         "cwd": str(fixture),
                     }
                 },
                 {
                     "item": {
                         "type": "file_read",
-                        "path": str(fixture / ".agents" / "skills" / "feature-map" / "references" / "analysis-protocol.md"),
+                        "path": str(fixture / ".agents" / "skills" / "snap-feature-map" / "references" / "analysis-protocol.md"),
                     }
                 },
             ]
@@ -2903,9 +2903,9 @@ def run_self_tests() -> int:
 
         def installed_skill_tool_is_not_a_project_script() -> None:
             commands = (
-                "python .agents\\skills\\feature-map\\scripts\\feature_map_tool.py --help",
-                r"python .agents\\skills\\feature-map\\scripts\\feature_map_tool.py session-next --help",
-                f'python "{fixture / ".agents" / "skills" / "feature-map" / "scripts" / "feature_map_tool.py"}" session-next --session-root "{session.parent}"',
+                "python .agents\\skills\\snap-feature-map\\scripts\\feature_map_tool.py --help",
+                r"python .agents\\skills\\snap-feature-map\\scripts\\feature_map_tool.py session-next --help",
+                f'python "{fixture / ".agents" / "skills" / "snap-feature-map" / "scripts" / "feature_map_tool.py"}" session-next --session-root "{session.parent}"',
             )
             for command in commands:
                 found = classify_forbidden_operations(
@@ -3077,7 +3077,7 @@ def run_self_tests() -> int:
         def assertion_sources_are_total_and_schema_compatible() -> None:
             payload = load_cases_payload()
             graph_schema = json.loads(
-                (ROOT / "skills" / "feature-map" / "scripts" / "feature_graph.schema.json").read_text(
+                (ROOT / "skills" / "snap-feature-map" / "scripts" / "feature_graph.schema.json").read_text(
                     encoding="utf-8"
                 )
             )
@@ -4087,10 +4087,10 @@ def looks_like_markdown(text: str) -> bool:
 
 def install_forward_skill(project_root: Path) -> None:
     """Expose only feature-map through Codex's project-local skill discovery."""
-    source = ROOT / "skills" / "feature-map"
+    source = ROOT / "skills" / "snap-feature-map"
     if not source.is_dir():
         raise FileNotFoundError(f"forward mode requires installed Skill: {source}")
-    destination = project_root / ".agents" / "skills" / "feature-map"
+    destination = project_root / ".agents" / "skills" / "snap-feature-map"
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, destination)
 
@@ -4638,7 +4638,7 @@ def run_live_case(
     write_json(bootstrap_path, build_bootstrap_request(runtime_context))
     runtime_digest = hashlib.sha256(runtime_path.read_bytes()).hexdigest()
     bootstrap_digest = hashlib.sha256(bootstrap_path.read_bytes()).hexdigest()
-    canonical_tool_path = ROOT / "skills" / "feature-map" / "scripts" / "feature_map_tool.py"
+    canonical_tool_path = ROOT / "skills" / "snap-feature-map" / "scripts" / "feature_map_tool.py"
     automatic_action_root = snapshot_path.parent / "automatic-actions"
     invocation_number = 0
     stop_case = False
@@ -5064,7 +5064,7 @@ def main() -> int:
         return print_results(results, "RETAINED SUMMARY")
 
     mode = "baseline" if args.baseline else "forward"
-    skill_path = ROOT / "skills" / "feature-map"
+    skill_path = ROOT / "skills" / "snap-feature-map"
     if mode == "baseline" and skill_path.exists():
         print(f"HARNESS ERROR: baseline requires absent Skill: {skill_path}", file=sys.stderr)
         return 2

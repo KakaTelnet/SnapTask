@@ -2,18 +2,18 @@
 
 ## Repository Shape
 
-- This plugin has no build or package-manager step. `.codex-plugin/plugin.json` and `.claude-plugin/plugin.json` expose the same eleven skills from `skills/`.
+- This plugin has no build or package-manager step. `.codex-plugin/plugin.json` and `.claude-plugin/plugin.json` expose the same nine Skills from `skills/`.
 - `$skill-name` inside a SKILL.md is prose notation meaning "the skill-name skill", not a literal command. Invoke it as `$skill-name` in Codex and `/skill-name` in Claude Code.
-- The project pipeline is `aim-make -> aim-review -> plan-make -> plan-review -> spec-make -> spec-review`; it currently stops at `spec-review` because `rules-make` and `tasks-make` are not implemented.
-- The module pipeline is `snap-goal-make -> snap-goal-review -> task-decompose -> task-decompose-review`.
+- The project pipeline is `snap-scope-make -> snap-scope-review -> snap-spec-make -> snap-spec-review`; `$snap-spec-to-goals` is planned but not implemented.
+- The module pipeline is `snap-goal-make -> snap-goal-review -> snap-task-decompose -> snap-task-decompose-review`.
 - `feature-map` is a standalone evidence-backed product analysis workflow; it is not a Maker or Reviewer stage in either pipeline.
-- Each skill owns its behavior in `skills/<name>/SKILL.md`, launcher metadata in `agents/openai.yaml`, and templates or rubrics in `references/`. Do not create hidden cross-skill reference dependencies.
+- Each Skill owns its behavior in `skills/<name>/SKILL.md`, launcher metadata in `agents/openai.yaml`, and templates or rubrics in `references/`. `tools/snaptask_state.py` is the explicit private shared runtime for managed Scope/Spec state; never expose it as a user command or create hidden cross-Skill dependencies.
 - Maker and Reviewer roles are intentionally separate: Makers never score their own artifact, Reviewers never rewrite it, and approved Aim, Plan, Spec/ADR, and Goal snapshots remain unchanged through handoff.
 - Preserve the verdict labels exactly: `通过: Approved`, `修订: Revision Required`, and `驳回: Rejected`.
 
 ## Change Map
 
-- Behavior changes normally require the owning `SKILL.md`, a focused durable case in `tests/*.json`, and the matching spec entry or live harness in `tmp_py/` to stay synchronized.
+- Behavior changes normally require the owning `SKILL.md`, a focused durable case in `tests/*.json`, and the matching spec entry or live harness in `tmp_py/` to stay synchronized. Scope and Spec persistence changes also require `tmp_py/tmp_20260821_snaptask_state_contract.py`.
 - `tests/goal-fixtures.json` and `tests/task-decompose-review-fixtures.json` index multi-format files in sibling fixture directories; update both the index and fixture when changing that corpus.
 - `tmp_20260818_skill_contract_check.py` drives every structural check from one `SPEC` table. Adding a skill, a reference, a case mode, or a required section means editing that table, not writing a new script. It asserts structure and resolution, never prose, so wording may be tightened freely.
 - Renaming a required section, breaking a `$skill-name` cross-reference, or dropping a Reviewer's Artifact Authority Boundary will fail that check. All three are intentional tripwires.

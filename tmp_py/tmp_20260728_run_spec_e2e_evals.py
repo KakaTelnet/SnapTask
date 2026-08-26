@@ -58,7 +58,7 @@ def build_generation_prompt(case: dict[str, object]) -> str:
     """Build a complete-input Maker prompt without leaking review expectations."""
     decisions = combined_architecture_decisions(case)
     return (
-        "First read and follow skills/spec-make/SKILL.md and every reference it requires. "
+        "First read and follow skills/snap-spec-make/SKILL.md and every reference it requires. "
         "Use only the supplied artifacts; do not inspect unrelated repository files. Aim and "
         "Plan are approved and every architecture decision below is confirmed. Treat the decision "
         "blocks as an immutable Normative Contract Ledger that remains attached verbatim to the "

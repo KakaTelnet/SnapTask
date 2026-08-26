@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-SnapTask is a Codex plugin with eleven skills: a ten-skill, five-pair planning pipeline spanning two layers, plus the standalone `feature-map` analyst workflow. The project layer (aim → plan → spec) produces structured planning documents with independent quality gates. The module layer (goal → task-decompose) turns approved Goals into verifiable task cards. Each skill is an independent agent with its own contract, templates or references, and launch metadata.
+SnapTask is a Codex plugin with nine Skills: a managed Scope/Spec project layer, a Goal/task-decomposition module layer, and the standalone `snap-feature-map` analyst workflow. The project layer (Scope → Spec) produces state-managed planning artifacts with independent quality gates. The module layer (Goal → task decomposition) turns approved Goals into verifiable task cards.
 
-The pipeline currently implements 5 Maker / Reviewer pairs (10 skills). `feature-map` is the eleventh Skill and operates outside that pipeline. Two additional project-layer pairs (rules-make / rules-review, tasks-make / tasks-review) and the `$issue` feedback loop are designed but not yet implemented — the current pipeline terminus is `$spec-review`.
+The current pipeline implements four Maker/Reviewer pairs (eight Skills). `snap-feature-map` is the ninth Skill and operates outside both pipelines. `$snap-spec-to-goals` is designed but not yet implemented.
 
 ## Repository Layout
 
@@ -30,23 +30,21 @@ ai_docs/logs/           # Historical design, implementation, and validation reco
 
 ### Project Layer (planning documents)
 
-1. **aim-make** — guided conversation to turn rough intent into a complete Aim document with background, target users, core value, boundaries, and success criteria. Never judges quality; hands complete Aim to `$aim-review`.
-2. **aim-review** — independent assessment using a 5-gate, 10-point rubric. Returns one verdict: `通过: Approved`, `修订: Revision Required`, or `驳回: Rejected`. Hands approved Aims to `$plan-make`.
-3. **plan-make** — turns an approved `$aim` into a complete product Plan with feature priorities, non-functional requirements, user journeys, delivery phases, and risks. Gated on upstream Aim approval and freshness.
-4. **plan-review** — independent assessment using a 7-gate, 10-point rubric including upstream validity check. Hands approved Plans to `$spec-make`.
-5. **spec-make** — turns an approved `$plan` into a complete architecture Spec and ADR set. Resolves system boundaries, module ownership, data models, interface contracts, and deployment views. Preserves normative decisions in an indexed Normative Contract Ledger for machine verification.
-6. **spec-review** — independent assessment using an 8-gate, 10-point rubric. Verifies upstream fidelity, module boundaries, data integrity, interface safety, deployment readiness, and decision closure. An approved Spec bundle is the project layer's final technical authority; the pipeline ends here.
+1. **snap-scope-make** — guided conversation that creates a Scope: Aim and Plan as one confirmed revision.
+2. **snap-scope-review** — independent eight-gate review of Scope before architecture work.
+3. **snap-spec-make** — turns approved Scope into a complete Spec, ledger, and ADR collection.
+4. **snap-spec-review** — independently verifies the complete Spec bundle and its immutable Scope trace.
 
 ### Module Layer (per-module execution)
 
 7. **snap-goal-make** — guided conversation to turn rough intent into a complete Goal (Outcome or Bounded Investigation). Supports authorized context reading. Never judges quality.
-8. **snap-goal-review** — independent quality assessment using an 8-gate, 10-point rubric. Returns the standard three-state verdict. Hands approved Goals to `$task-decompose`.
-9. **task-decompose** — splits approved Goals into low-conflict, independently verifiable task cards. Operates in four modes: Discovery → Draft Decomposition → Final Task Card → Work Loop. Must gate on upstream review state.
-10. **task-decompose-review** — independently reviews decomposition quality using its own 8-gate, 10-point rubric. Checks upstream gate correctness, acceptance coverage, contract preservation, task independence, dependency order, conflict visibility, verification exits, and completion visibility.
+6. **snap-goal-review** — independent quality assessment using the standard three-state verdict. Hands approved Goals to `$snap-task-decompose`.
+7. **snap-task-decompose** — splits approved Goals into low-conflict, independently verifiable task cards.
+8. **snap-task-decompose-review** — independently reviews decomposition quality, dependencies, and verification exits.
 
 ### Standalone Analysis
 
-11. **feature-map** — analyzes an existing local directory or Git repository and produces one evidence-backed Markdown product feature map. It separates observed, inferred, unresolved, partial, planned, and deprecated behavior; preserves repository ownership and permission boundaries; and is not a Maker or Reviewer stage.
+9. **snap-feature-map** — analyzes an existing local directory or Git repository and produces one evidence-backed Markdown product feature map. It remains independent of managed Scope/Spec state.
 
 **Key invariant:** No skill may silently weaken a prior skill's output. Approval must be preserved unchanged through handoff. Rejected artifacts stop the pipeline.
 
